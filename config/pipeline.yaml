@@ -1,0 +1,23 @@
+stt:
+  model_size: "/mnt/LLMs/models/faster-whisper-small"    
+                            # tiny, base, small, medium, large-v3
+                            # "small" is noticeably better on Italian proper nouns & loanwords than "base"
+  device: "cpu"
+  compute_type: "int8"      # fast on CPU without dedicated AI accelerators
+
+llm:
+  default_base_url: "http://localhost:9091/v1"
+  default_api_key: "local"
+  timeout_seconds: 120.0
+  steps:
+    cleaner:
+      base_url: "http://localhost:9091/v1"
+      model: "Qwen3.5-4B"
+      temperature: 0.3
+    summarizer:
+      base_url: "http://localhost:9091/v1"
+      model: "Qwen3.5-4B"
+      temperature: 0.4
+
+output:
+  runs_dir: "data/runs"

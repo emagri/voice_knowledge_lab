@@ -2,11 +2,9 @@
 # Contain credentials
 .env
 
-# --- Generated Reports & Runtime Artifacts ---
-reports/
-*.pdf
-ticker_cache.json
-*.log
+# --- Data Files ---
+data/
+
 
 # --- uv & Python Virtual Environments ---
 .venv/
