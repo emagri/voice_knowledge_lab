@@ -1,0 +1,36 @@
+# --- Secrets & Local Configuration ---
+# Contain credentials
+.env
+
+# --- Generated Reports & Runtime Artifacts ---
+reports/
+*.pdf
+ticker_cache.json
+*.log
+
+# --- uv & Python Virtual Environments ---
+.venv/
+venv/
+.uv/
+.python-version
+
+# --- Python Bytecode & Caches ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# --- Build & Distribution ---
+build/
+dist/
+*.egg-info/
+
+# --- OS & IDE Files ---
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
