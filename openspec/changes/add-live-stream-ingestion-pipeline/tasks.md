@@ -38,17 +38,17 @@
 
 ## 6. Pipeline orchestration (streaming-pipeline)
 
-- [ ] 6.1 Wire the stages into worker threads connected by bounded queues (capture → chunker → STT → cleaner); verify with an integration test that frames flow through all stages
-- [ ] 6.2 Implement the degrade backpressure policy (raw transcript stays real-time, cleaning may lag, no raw loss); verify with a test that simulates a slow cleaner and asserts raw segments are retained
-- [ ] 6.3 Implement per-stage lag watermarks and expose lag metrics; verify with a test that lag is computed and reported during a run
-- [ ] 6.4 Implement graceful shutdown on end-of-stream or interruption, preserving processed data; verify with a test that interrupts a run and checks no processed data is lost
-- [ ] 6.5 Add a CLI entry point (subcommand or flag) to run the streaming pipeline; verify by running it against a file-replay source end to end
+- [x] 6.1 Wire the stages into worker threads connected by bounded queues (capture → chunker → STT → cleaner); verify with an integration test that frames flow through all stages
+- [x] 6.2 Implement the degrade backpressure policy (raw transcript stays real-time, cleaning may lag, no raw loss); verify with a test that simulates a slow cleaner and asserts raw segments are retained
+- [x] 6.3 Implement per-stage lag watermarks and expose lag metrics; verify with a test that lag is computed and reported during a run
+- [x] 6.4 Implement graceful shutdown on end-of-stream or interruption, preserving processed data; verify with a test that interrupts a run and checks no processed data is lost
+- [x] 6.5 Add a CLI entry point (subcommand or flag) to run the streaming pipeline; verify by running it against a file-replay source end to end
 
 ## 7. Integration and verification
 
-- [ ] 7.1 Run an end-to-end streaming run using `FileReplaySource` against a sample recording; verify a complete raw and cleaned transcript are produced under `data/runs/`
-- [ ] 7.2 Confirm the existing one-shot batch entry point still works unchanged; verify by running the batch path on a sample file
-- [ ] 7.3 Collect lag metrics from the end-to-end run and record observed throughput vs. real time; verify the metrics are reported and consistent with the design's hardware assumptions
+- [x] 7.1 Run an end-to-end streaming run using `FileReplaySource` against a sample recording; verify a complete raw and cleaned transcript are produced under `data/runs/`
+- [x] 7.2 Confirm the existing one-shot batch entry point still works unchanged; verify by running the batch path on a sample file
+- [x] 7.3 Collect lag metrics from the end-to-end run and record observed throughput vs. real time; verify the metrics are reported and consistent with the design's hardware assumptions
 
 ## Workflow follow-up
 
