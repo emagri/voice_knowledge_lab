@@ -16,6 +16,54 @@ Two modes:
   (local path `/mnt/LLMs/models/faster-whisper-small`, CPU/int8).
 - No system `ffmpeg` needed — audio decoding goes through the `av` Python package.
 
+## Speaker diarization: setup prerequisites (Hugging Face gate)
+
+Speaker detection (`diarization.enabled: true` in `config/pipeline.yaml`) runs
+the pyannote diarization pipeline, whose weights are hosted on Hugging Face.
+A fresh machine needs these one-time steps:
+
+1. **Install the optional extra** (pulls `pyannote.audio`, `torch`, ~1–2 GB):
+
+   ```bash
+   uv sync --extra diarization
+   ```
+
+   The extra is optional: with `diarization.enabled: false` (the default) the
+   diarizer is never imported and torch is not needed.
+
+2. **Accept the model conditions** on Hugging Face, with your account:
+
+   - `pyannote/speaker-diarization-community-1` — the default pipeline used
+     here. Visit https://hf.co/pyannote/speaker-diarization-community-1 and
+     accept the user conditions (the access form asks for company/university
+     and website; `individual` / personal non-commercial use is fine).
+   - If you prefer the original gated pipeline instead
+     (`pyannote/speaker-diarization-3.1`), accept the conditions on **all
+     three** repos: `pyannote/speaker-diarization-3.1`,
+     `pyannote/segmentation-3.0` and `pyannote/embedding`, and set
+     `diarization.model: pyannote/speaker-diarization-3.1` in the config.
+
+3. **Log in to Hugging Face** (needed for gated repos; community-1 downloads
+   anonymously once its conditions are accepted, but a token is the safe
+   default):
+
+   ```bash
+   hf auth login        # or: export HF_TOKEN=hf_...
+   ```
+
+   The token is read automatically from `~/.cache/huggingface/token` or the
+   `HF_TOKEN` environment variable; no code change is needed.
+
+After these steps a run with `diarization.enabled: true` works out of the box.
+If the gate blocks the download anyway (conditions not accepted, no token,
+network error), the run **degrades, it does not fail**: it completes with a
+single constant speaker label (`SPEAKER_0`) and records
+`speaker_attribution.detection_status: "unavailable"` in `run_summary.json`.
+
+Measured cost on a 16-core CPU box (see the change's `diarization-spike.md`):
+~2.9 GB peak memory and roughly 0.7–2x real time depending on recording
+length — minutes for a typical meeting, tolerable for batch use.
+
 ## Run
 
 ```bash
@@ -33,7 +81,10 @@ Options:
 | `audio` | Input audio file (`.wav`, `.mp3`, `.m4a`); required unless `--stream` |
 | `--config` | Path to YAML config (default `config/pipeline.yaml`) |
 | `--language` | Optional language code (e.g. `en`, `it`) |
+| `--roster` | Optional JSON roster naming the participants (see below) |
 | `--stream` | Run the streaming pipeline (uses the `source`, `chunking`, `pipeline` config sections) |
+| `--correct-run` | Apply speaker corrections to an existing run directory (no model calls) |
+| `--merge OLD=CANONICAL` | A speaker correction for `--correct-run`; repeatable |
 
 The streaming source is configured in `config/pipeline.yaml` under `source.type`
 (`file_replay` for testing, `network_stream` for live audio).
@@ -42,21 +93,75 @@ The streaming source is configured in `config/pipeline.yaml` under `source.type`
 
 Each run writes to a timestamped directory under `data/runs/`:
 
-- Batch: `01_raw_transcript.txt`, `02_cleaned_text.txt`, `03_summary.md`, `run_summary.json`.
+- Batch (turn-grained):
+
+  | File | Format | When written |
+  |---|---|---|
+  | `01_raw_turns.jsonl` | JSONL, one turn per line (`{index, start_seconds, end_seconds, speaker, text}`) | append-only, turn by turn as produced |
+  | `02_cleaned_turns.json` | JSON array of the same turn objects | rewritten after each cleaning batch |
+  | `03_summary.md` | Markdown | when summarization completes |
+  | `diarization.json` | raw speaker spans + detected label count | after the diarization step (empty spans when detection is off/unavailable) |
+  | `speaker_overrides.json` | `{old_speaker: canonical_speaker}` | only after a correction is applied (see below) |
+  | `run_summary.json` | run output incl. `speaker_attribution` (label→name mapping, detection status) | at the end |
+
   Artifacts are written **incrementally**: the run directory is created at start and each
   file appears as soon as its step completes, so a failure in a later step never destroys
   earlier work. When a step fails, the CLI prints the failing step (and chunk, when the
   input was chunked) plus the run directory holding any partial artifacts, and exits non-zero.
 - Streaming: `raw_transcript.jsonl` (+ `.txt`), `cleaned_transcript.jsonl` (+ `.txt`),
-  `lag_metrics.jsonl`, `stream_summary.json`.
+  `lag_metrics.jsonl`, `stream_summary.json` (unchanged by the turn work).
+
+## Speaker turns (batch)
+
+The batch pipeline segments the recording into speaker turns even when speaker
+detection is disabled (every turn then carries the constant label `SPEAKER_0`);
+turn boundaries fall at silences (`turns.gap_tolerance_seconds`, default 2.0).
+With `diarization.enabled: true`, an optional pyannote pass labels the voices;
+its failure degrades to the constant label and is recorded in `run_summary.json`
+(see the setup prerequisites above for the Hugging Face gate).
+
+An optional **participant roster** names speakers:
+
+```bash
+uv run voice-knowledge-lab meeting.mp3 --roster roster.json
+```
+
+`roster.json` is `{"names": ["Ana", "Bea", "Cy"]}` (or a bare list). Names are
+matched to detected labels in order of first appearance; the roster is a hint,
+never a constraint — fewer or more names than detected labels never fails the
+run, and a roster supplied while detection is disabled is accepted and ignored.
+The resolved `label → name` mapping is always recorded in `run_summary.json`.
+
+## Correcting speaker attribution after a run
+
+Detected labels only distinguish voices; they carry no identity guarantee, and
+one voice can be split across labels (or two voices merged). Corrections are
+stated after the fact and applied **without any model inference** — no STT,
+no diarization, no LLM calls:
+
+```bash
+# "SPEAKER_01 and SPEAKER_03 are the same person"
+uv run voice-knowledge-lab --correct-run data/runs/<run> \
+    --merge SPEAKER_01=SPEAKER_03
+```
+
+This merges the recorded overrides into `run_dir/speaker_overrides.json` and
+rewrites `02_cleaned_turns.json` with the corrected turn list. `01_raw_turns.jsonl`
+and `diarization.json` stay untouched as evidence of what the models produced.
+The correction is idempotent, and overrides are scoped to that run directory —
+they never affect other runs. Repeat `--merge` for several pairs; the override
+file accumulates them (keep values canonical; don't chain `A=B, B=C`).
 
 ## Batch pipeline: long recordings, bounded LLM calls
 
-Long transcripts are split at sentence boundaries (`llm.chunking.max_chunk_tokens`,
-default 2000 estimated tokens) and each chunk gets its own LLM call; consecutive chunks
-carry a bounded window of prior cleaned sentences (`llm.chunking.context_window_sentences`,
-default 3) as context only. The summarizer uses the same chunk budget, falling back to
-map-reduce when the cleaned text exceeds it.
+Transcripts are grouped into **whole turns** within `llm.chunking.max_chunk_tokens`
+(default 2000 estimated tokens); a turn is never split and an oversized turn gets its
+own group. Each group gets its own LLM call as a numbered list, and the JSON array
+that comes back is repaired against the input by index, so turn count, speaker labels
+and start times survive cleaning. Consecutive groups carry a bounded window of prior
+cleaned sentences (`llm.chunking.context_window_sentences`, default 3) as context only.
+The summarizer receives the cleaned text and uses the same chunk budget, falling back to
+map-reduce when it exceeds the budget.
 
 LLM calls are bounded and thinking is off by default:
 

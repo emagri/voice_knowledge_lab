@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import re
 
+from .schemas import Turn
+
 _SENTENCE_SPLIT = re.compile(r"(?<=[.!?…])\s+")
 
 # Hard cap so the carried context stays bounded regardless of punctuation.
@@ -54,6 +56,29 @@ def chunk_transcript(text: str, max_chunk_tokens: int = 2000) -> list[str]:
         current_tokens += sentence_tokens
     if current:
         chunks.append(" ".join(current))
+    return chunks
+
+
+def chunk_turns(turns: list[Turn], max_chunk_tokens: int = 2000) -> list[list[Turn]]:
+    """Group whole turns into chunks of at most ``max_chunk_tokens`` tokens.
+
+    A turn is never split: a turn whose text alone exceeds the budget becomes
+    its own (oversized) group. Consecutive turns merge while the running group
+    stays within budget. Returns an empty list for empty input.
+    """
+    chunks: list[list[Turn]] = []
+    current: list[Turn] = []
+    current_tokens = 0
+    for turn in turns:
+        turn_tokens = estimate_tokens(turn.text)
+        if current and current_tokens + turn_tokens > max_chunk_tokens:
+            chunks.append(current)
+            current = []
+            current_tokens = 0
+        current.append(turn)
+        current_tokens += turn_tokens
+    if current:
+        chunks.append(current)
     return chunks
 
 

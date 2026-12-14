@@ -31,6 +31,17 @@ llm:
       enable_thinking: false
       # timeout_seconds: 600.0  # optional per-step override
 
+turns:
+  gap_tolerance_seconds: 2.0   # consecutive segments closer than this merge into one turn
+
+# Speaker diarization (batch path only). Optional heavy dependency:
+# `uv sync --extra diarization` installs pyannote/torch; with enabled: false
+# they are never imported. Weights are gated on Hugging Face - see README.
+diarization:
+  enabled: false
+  model: "pyannote/speaker-diarization-community-1"
+  # token: null                # optional HF token; defaults to HF_TOKEN / cached login
+
 output:
   runs_dir: "data/runs"
 

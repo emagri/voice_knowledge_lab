@@ -15,6 +15,14 @@ dependencies = [
     "pyyaml>=6.0.4",
 ]
 
+[project.optional-dependencies]
+# Speaker diarization (batch pipeline, diarization.enabled). Optional: the
+# diarizer module imports pyannote/torch lazily, so the default install and
+# the test suite never touch them.
+diarization = [
+    "pyannote.audio>=3.1",
+]
+
 [project.scripts]
 voice-knowledge-lab = "voice_knowledge_lab.cli:main"
 

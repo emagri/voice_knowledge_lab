@@ -1,7 +1,10 @@
 """Integration tests for incremental persistence and failure reporting in
-the batch pipeline (change harden-batch-pipeline, tasks 3.1-3.3, 4.1)."""
+the batch pipeline (change harden-batch-pipeline, tasks 3.1-3.3, 4.1;
+moved to the turn-grained artifact set by add-speaker-turns-to-batch-pipeline,
+task 8.1)."""
 
 import io
+import json
 import sys
 import tempfile
 import unittest
@@ -13,7 +16,14 @@ import yaml
 
 from voice_knowledge_lab import cli
 from voice_knowledge_lab.pipeline import load_config, run_first_three_steps
-from voice_knowledge_lab.schemas import PipelineStepError, StepResult
+from voice_knowledge_lab.schemas import (
+    BatchCleanResult,
+    BatchSttResult,
+    PipelineStepError,
+    SttSegment,
+    StepResult,
+    Turn,
+)
 
 MINIMAL_CONFIG = {
     "stt": {"model_size": "tiny", "device": "cpu", "compute_type": "int8"},
@@ -32,22 +42,32 @@ class StubSTTEngine:
         pass
 
     def transcribe(self, audio_path, language=None):
-        return StepResult(step_name="stt", content="raw transcript", elapsed_seconds=0.1)
+        return BatchSttResult(
+            segments=[
+                SttSegment(start_seconds=0.0, end_seconds=1.0, text="raw transcript")
+            ],
+            elapsed_seconds=0.1,
+        )
 
 
 class StubCleaner:
     def __init__(self, **kwargs):
         self.kwargs = kwargs
 
-    def clean(self, text):
-        return StepResult(step_name="cleaner", content="cleaned text", elapsed_seconds=0.1)
+    def clean_turns(self, turns, on_chunk=None):
+        cleaned = [
+            turn.model_copy(update={"text": "cleaned " + turn.text}) for turn in turns
+        ]
+        if on_chunk is not None:
+            on_chunk(list(cleaned))
+        return BatchCleanResult(turns=cleaned, elapsed_seconds=0.1)
 
 
 class FailingCleaner:
     def __init__(self, **kwargs):
         pass
 
-    def clean(self, text):
+    def clean_turns(self, turns, on_chunk=None):
         exc = RuntimeError("timeout")
         exc.chunk_index = 2
         raise exc
@@ -87,14 +107,32 @@ class IncrementalPersistenceTestBase(unittest.TestCase):
 class TestIncrementalPersistence(IncrementalPersistenceTestBase):
     """Task 3.1: artifacts written as steps complete."""
 
-    def test_success_writes_all_four_files(self):
+    def test_success_writes_all_artifacts(self):
         _, run_dir = self.run_pipeline()
         names = sorted(p.name for p in run_dir.iterdir())
         self.assertEqual(
             names,
-            ["01_raw_transcript.txt", "02_cleaned_text.txt", "03_summary.md", "run_summary.json"],
+            [
+                "01_raw_turns.jsonl",
+                "02_cleaned_turns.json",
+                "03_summary.md",
+                "diarization.json",
+                "run_summary.json",
+            ],
         )
-        self.assertEqual((run_dir / "01_raw_transcript.txt").read_text(), "raw transcript\n")
+        # 01 is JSONL: one turn per line, as produced.
+        lines = (run_dir / "01_raw_turns.jsonl").read_text().strip().splitlines()
+        turns = [json.loads(line) for line in lines]
+        self.assertEqual(len(turns), 1)
+        self.assertEqual(turns[0]["text"], "raw transcript")
+        self.assertEqual(turns[0]["speaker"], "SPEAKER_0")  # detection disabled
+        # 02 is a JSON array of cleaned turns.
+        cleaned = json.loads((run_dir / "02_cleaned_turns.json").read_text())
+        self.assertEqual(cleaned[0]["text"], "cleaned raw transcript")
+        # diarization.json exists even when detection is disabled.
+        diarization = json.loads((run_dir / "diarization.json").read_text())
+        self.assertFalse(diarization["enabled"])
+        self.assertEqual(diarization["spans"], [])
 
     def test_failure_keeps_completed_artifacts(self):
         with self.assertRaises(PipelineStepError) as ctx:
@@ -105,7 +143,8 @@ class TestIncrementalPersistence(IncrementalPersistenceTestBase):
         self.assertIsNotNone(exc.run_dir)
         self.assertTrue(exc.run_dir.exists())
         names = sorted(p.name for p in exc.run_dir.iterdir())
-        self.assertEqual(names, ["01_raw_transcript.txt"])
+        # Raw turns (and the always-written diarization record) survive.
+        self.assertEqual(names, ["01_raw_turns.jsonl", "diarization.json"])
 
 
 class TestStepErrorAnnotation(IncrementalPersistenceTestBase):

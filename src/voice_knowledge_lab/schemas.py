@@ -42,12 +42,98 @@ class StepResult(BaseModel):
     metadata: dict[str, str | float | int | None] = Field(default_factory=dict)
 
 
+class SttSegment(BaseModel):
+    """A whisper segment with absolute offsets in the source recording.
+
+    Batch-path transcription output (change add-speaker-turns-to-batch-pipeline):
+    ``stt.py`` returns segments instead of joining text into a single string, so
+    downstream turn formation can place every utterance in time. Offsets are
+    always measured from the beginning of the source recording, never from the
+    beginning of a transcription slice.
+    """
+
+    start_seconds: float
+    end_seconds: float
+    text: str
+
+
+class BatchSttResult(BaseModel):
+    """Result of a batch STT step: segments plus timing and language metadata."""
+
+    segments: list[SttSegment] = Field(default_factory=list)
+    elapsed_seconds: float
+    metadata: dict[str, str | float | int | None] = Field(default_factory=dict)
+
+
+class Turn(BaseModel):
+    """One speaker turn: who spoke, when, and what was said.
+
+    ``start_seconds`` / ``end_seconds`` / ``speaker`` are required: a turn
+    without a time or an attribution is not a valid batch artifact.
+    """
+
+    index: int
+    start_seconds: float
+    end_seconds: float
+    speaker: str
+    text: str
+
+
+class BatchCleanResult(BaseModel):
+    """Result of a batch cleaning step: a turn list plus timing metadata.
+
+    The cleaned list always has exactly the turns of the input (same count,
+    same order); only ``text`` is replaced.
+    """
+
+    turns: list[Turn] = Field(default_factory=list)
+    elapsed_seconds: float
+    metadata: dict[str, str | float | int | None] = Field(default_factory=dict)
+
+
+class SpeakerSpan(BaseModel):
+    """A diarizer output span: a time range attributed to a voice label."""
+
+    start_seconds: float
+    end_seconds: float
+    label: str
+
+
+class SpeakerRoster(BaseModel):
+    """Optional caller-supplied list of participant names.
+
+    A hint, never a constraint: the number of names is never validated
+    against the number of detected labels (see the speaker-turns spec).
+    """
+
+    names: list[str] = Field(default_factory=list)
+
+
+class SpeakerAttribution(BaseModel):
+    """Record of how speaker labels were produced for a run.
+
+    Written into ``run_summary.json`` so a wrong mapping is diagnosable after
+    the fact: ``detection_status`` is ``"ok"`` when diarization ran,
+    ``"disabled"`` when it was off by configuration, and ``"unavailable"``
+    when it was enabled but failed (the run then degrades to one constant
+    label). ``label_to_name`` is the resolved mapping, in order of first
+    appearance in the audio.
+    """
+
+    detection_enabled: bool
+    detection_status: str  # "ok" | "disabled" | "unavailable"
+    label_to_name: dict[str, str] = Field(default_factory=dict)
+    detected_label_count: int = 0
+    failure_reason: str | None = None
+
+
 class PipelineRunOutput(BaseModel):
     audio_path: str
-    raw_transcript: str
-    cleaned_text: str
+    raw_turns: list[Turn] = Field(default_factory=list)
+    cleaned_turns: list[Turn] = Field(default_factory=list)
     summary: str
     timings_seconds: dict[str, float]
+    speaker_attribution: SpeakerAttribution | None = None
 
 
 

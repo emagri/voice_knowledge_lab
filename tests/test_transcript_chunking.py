@@ -11,12 +11,26 @@ from voice_knowledge_lab.cleaner import (
 )
 from voice_knowledge_lab.schemas import StepResult
 from voice_knowledge_lab.summarizer import TextSummarizer
+from voice_knowledge_lab.schemas import Turn
 from voice_knowledge_lab.transcript_chunker import (
     chunk_transcript,
+    chunk_turns,
     estimate_tokens,
     last_sentences,
     split_sentences,
 )
+
+
+def make_turn(index: int, n_words: int = 30, speaker: str = "SPEAKER_00") -> Turn:
+    """A turn whose text is ~n_words short words (estimate: len//3 tokens)."""
+    text = " ".join(f"word{i}" for i in range(n_words))
+    return Turn(
+        index=index,
+        start_seconds=float(index) * 100,
+        end_seconds=float(index) * 100 + 30,
+        speaker=speaker,
+        text=text,
+    )
 
 
 def make_text(n_sentences: int, words_per_sentence: int = 12) -> str:
@@ -177,6 +191,55 @@ class TestChunkedSummarizer(unittest.TestCase):
             summarizer.summarize(make_text(40))
         self.assertEqual(ctx.exception.chunk_index, 0)
         self.assertEqual(ctx.exception.step_name, "summarizer")
+
+
+class TestChunkTurns(unittest.TestCase):
+    """Task 7.1: whole turns grouped within the token budget; never split."""
+
+    def test_turns_group_within_budget(self):
+        # Each 30-word turn is ~66 estimated tokens; budget 140 -> 2 per chunk.
+        turns = [make_turn(i) for i in range(5)]
+        budget = 140
+        chunks = chunk_turns(turns, max_chunk_tokens=budget)
+        self.assertEqual(len(chunks), 3)  # 2 + 2 + 1
+        flat = [t for chunk in chunks for t in chunk]
+        self.assertEqual(flat, turns)  # nothing added, removed, or reordered
+        for chunk in chunks[:-1]:
+            self.assertLessEqual(
+                sum(estimate_tokens(t.text) for t in chunk), budget
+            )
+
+    def test_over_budget_turn_gets_own_group(self):
+        small = make_turn(0, n_words=6)
+        oversized = make_turn(1, n_words=300)  # ~100 tokens alone
+        turns = [small, oversized, make_turn(2, n_words=6)]
+        chunks = chunk_turns(turns, max_chunk_tokens=25)
+        self.assertEqual(len(chunks), 3)
+        self.assertEqual(chunks[1], [oversized])  # never split, own group
+        self.assertEqual(chunks[0], [small])
+        self.assertEqual(chunks[2], [make_turn(2, n_words=6)])
+
+    def test_single_sentence_turn(self):
+        turn = Turn(
+            index=0,
+            start_seconds=0.0,
+            end_seconds=2.0,
+            speaker="SPEAKER_00",
+            text="Ciao.",
+        )
+        chunks = chunk_turns([turn], max_chunk_tokens=25)
+        self.assertEqual(chunks, [[turn]])
+
+    def test_empty_input(self):
+        self.assertEqual(chunk_turns([], max_chunk_tokens=25), [])
+
+    def test_chunk_never_splits_a_turn(self):
+        turns = [make_turn(i, n_words=8) for i in range(20)]
+        chunks = chunk_turns(turns, max_chunk_tokens=10)
+        for chunk in chunks:
+            for turn in chunk:
+                self.assertIn(turn, turns)
+        self.assertEqual([t.index for c in chunks for t in c], list(range(20)))
 
 
 if __name__ == "__main__":

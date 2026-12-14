@@ -27,7 +27,7 @@ from faster_whisper import WhisperModel
 from faster_whisper.audio import decode_audio
 from faster_whisper.vad import VadOptions, get_speech_timestamps
 
-from .schemas import StepResult
+from .schemas import BatchSttResult, SttSegment
 
 DEFAULT_SLICE_SECONDS = 180.0
 SAMPLING_RATE = 16000
@@ -100,41 +100,52 @@ class SpeechToTextEngine:
         self.model = WhisperModel(model_size, device=device, compute_type=compute_type)
         self.slice_seconds = slice_seconds
 
-    def transcribe(self, audio_path: str | Path, language: str | None = None) -> StepResult:
+    def transcribe(
+        self, audio_path: str | Path, language: str | None = None
+    ) -> BatchSttResult:
         """Transcribe an audio file, slicing long inputs for local normalization.
 
-        ``language`` is passed through to faster-whisper; when ``None`` each slice
-        detects the language on its own (same audio characteristics within a file).
+        Returns whisper segments with **absolute** offsets in the source
+        recording (each slice's start offset is added back), instead of joining
+        the text into a single string — turn formation downstream needs the
+        timing. ``language`` is passed through to faster-whisper; when ``None``
+        each slice detects the language on its own (same audio characteristics
+        within a file).
         """
         start = time.perf_counter()
         audio = decode_audio(audio_path, sampling_rate=SAMPLING_RATE)
         if audio.shape[0] == 0:
-            return StepResult(
-                step_name="stt",
-                content="",
+            return BatchSttResult(
+                segments=[],
                 elapsed_seconds=time.perf_counter() - start,
                 metadata={"detected_language": None, "language_probability": None},
             )
 
         boundaries = _slice_boundaries(audio, self.slice_seconds, SAMPLING_RATE)
-        parts: list[str] = []
+        segments: list[SttSegment] = []
         info = None
         for begin, end in zip(boundaries[:-1], boundaries[1:]):
             if end <= begin:
                 continue
-            segments, slice_info = self.model.transcribe(
+            slice_segments, slice_info = self.model.transcribe(
                 audio[begin:end], language=language, vad_filter=True
             )
             if info is None:
                 info = slice_info
-            for segment in segments:
+            offset = begin / SAMPLING_RATE
+            for segment in slice_segments:
                 text = segment.text.strip()
                 if text:
-                    parts.append(text)
+                    segments.append(
+                        SttSegment(
+                            start_seconds=offset + float(segment.start),
+                            end_seconds=offset + float(segment.end),
+                            text=text,
+                        )
+                    )
 
-        return StepResult(
-            step_name="stt",
-            content=" ".join(parts),
+        return BatchSttResult(
+            segments=segments,
             elapsed_seconds=time.perf_counter() - start,
             metadata={
                 "detected_language": getattr(info, "language", None),

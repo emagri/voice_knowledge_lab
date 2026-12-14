@@ -21,8 +21,12 @@ SR = 16000
 
 
 class FakeSegment:
-    def __init__(self, text: str):
+    """Pretend whisper segment with slice-local start/end offsets."""
+
+    def __init__(self, text: str, start: float = 0.0, end: float | None = None):
         self.text = text
+        self.start = start
+        self.end = start if end is None else end
 
 
 class FakeInfo:
@@ -78,7 +82,7 @@ class TestShortFile(unittest.TestCase):
         self.assertEqual(len(fake.calls), 1)
         self.assertEqual(len(fake.calls[0][0]), 100 * SR)  # whole array
         self.assertEqual(fake.calls[0][1], {"language": None, "vad_filter": True})
-        self.assertEqual(result.content, "alpha beta")
+        self.assertEqual([s.text for s in result.segments], ["alpha beta"])
         self.assertEqual(result.metadata["detected_language"], "en")
         self.assertEqual(result.metadata["language_probability"], 0.75)
 
@@ -101,7 +105,9 @@ class TestSlicing(unittest.TestCase):
         self.assertEqual(len(fake.calls), 4)
         lengths = [len(call[0]) for call in fake.calls]
         self.assertEqual(lengths, [180 * SR, 180 * SR, 180 * SR, 60 * SR])
-        self.assertEqual(result.content, "alpha beta gamma delta")
+        self.assertEqual(
+            [s.text for s in result.segments], ["alpha", "beta", "gamma", "delta"]
+        )
 
     def test_fallback_cut_when_no_silence_nearby(self):
         # One continuous region: no gaps -> cuts fall back to the exact targets.
@@ -142,7 +148,7 @@ class TestEdgeCases(unittest.TestCase):
         finally:
             for p in patches:
                 p.stop()
-        self.assertEqual(result.content, "")
+        self.assertEqual(result.segments, [])
         self.assertEqual(len(fake.calls), 0)
         self.assertIsNone(result.metadata["detected_language"])
 
@@ -166,7 +172,65 @@ class TestEdgeCases(unittest.TestCase):
         finally:
             for p in patches:
                 p.stop()
-        self.assertEqual(result.content, "keep me also")
+        self.assertEqual([s.text for s in result.segments], ["keep me", "also"])
+
+
+class TestAbsoluteOffsets(unittest.TestCase):
+    """Task 3.1: every returned segment carries absolute source offsets."""
+
+    def test_segments_spanning_two_slices_get_absolute_offsets(self):
+        # 600s file, exact 180s cuts (no VAD gaps). Slice 2 starts at 180s;
+        # its segment's slice-local times are 5.0-9.0s -> absolute 185.0-189.0.
+        regions = [region(0, 600)]
+        outputs = [
+            [("first", 1.0, 3.0)],
+            [("second", 5.0, 9.0)],
+            [("third", 0.0, 2.0)],
+            [("   ", 0.0, 1.0)],  # 4th slice (540-600s): empty text, skipped
+        ]
+        class TimedFakeModel:
+            def __init__(self):
+                self.calls = []
+
+            def transcribe(self, audio, language=None, vad_filter=False):
+                self.calls.append(audio)
+                index = min(len(self.calls) - 1, len(outputs) - 1)
+                segments = [
+                    FakeSegment(text, start, end) for text, start, end in outputs[index]
+                ]
+                return iter(segments), FakeInfo()
+
+        fake_model = TimedFakeModel()
+        audio = np.zeros(600 * SR, dtype=np.float32)
+        patches = [
+            mock.patch.object(stt_module, "WhisperModel", return_value=fake_model),
+            mock.patch.object(stt_module, "decode_audio", return_value=audio),
+            mock.patch.object(stt_module, "get_speech_timestamps", return_value=regions),
+        ]
+        for p in patches:
+            p.start()
+        engine = SpeechToTextEngine(
+            model_size="fake", device="cpu", compute_type="int8", slice_seconds=180.0
+        )
+        try:
+            result = engine.transcribe("fake.wav")
+        finally:
+            for p in patches:
+                p.stop()
+
+        segments = result.segments
+        self.assertEqual([s.text for s in segments], ["first", "second", "third"])
+        self.assertAlmostEqual(segments[0].start_seconds, 1.0)
+        self.assertAlmostEqual(segments[0].end_seconds, 3.0)
+        # Slice 2 begins at sample 180*SR -> offset 180.0s applied.
+        self.assertAlmostEqual(segments[1].start_seconds, 185.0)
+        self.assertAlmostEqual(segments[1].end_seconds, 189.0)
+        # Slice 3 begins at 360s.
+        self.assertAlmostEqual(segments[2].start_seconds, 360.0)
+        self.assertAlmostEqual(segments[2].end_seconds, 362.0)
+        for segment in segments:
+            self.assertGreaterEqual(segment.start_seconds, 0.0)
+            self.assertGreater(segment.end_seconds, segment.start_seconds)
 
 
 class TestShippedConfig(unittest.TestCase):

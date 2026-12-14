@@ -1,14 +1,48 @@
-# src/voice_lab/pipeline.py
+"""Batch pipeline: STT -> (optional) diarization -> turn formation -> clean -> summarize.
+
+The batch path is turn-grained (change add-speaker-turns-to-batch-pipeline):
+transcription returns timed segments, an optional diarization pass produces
+speaker spans, segments become turns, and cleaning operates on whole turn
+groups. Artifacts of a run directory:
+
+- ``01_raw_turns.jsonl``    append-only, one turn per line, as produced
+- ``02_cleaned_turns.json`` JSON array, rewritten after each cleaning batch
+- ``03_summary.md``         unchanged summary markdown
+- ``diarization.json``      raw spans + detected label count (always written;
+                            empty when detection is disabled or unavailable)
+- ``run_summary.json``      run output incl. label->name mapping and detection
+                            status
+
+Artifacts are written incrementally: a failure in a later step never destroys
+the results of earlier steps (batch-pipeline spec).
+
+Diarization failure degrades, it does not abort: when detection is enabled but
+cannot run, the run completes with the constant speaker label and records
+``detection_status: "unavailable"`` in the attribution.
+
+The streaming pipeline is untouched; it shares only ``llm_client`` and
+``schemas`` modules with this path.
+"""
+
+import json
+import time
 from datetime import datetime
 from pathlib import Path
 
 import yaml
 
 from .cleaner import TranscriptCleaner
+from .diarizer import (
+    DEFAULT_DIARIZATION_MODEL,
+    DiarizationUnavailableError,
+    run_diarization,
+)
 from .llm_client import LlamaServerClient
 from .schemas import PipelineRunOutput, PipelineStepError
+from .speakers import build_attribution, load_roster
 from .stt import DEFAULT_SLICE_SECONDS, SpeechToTextEngine
 from .summarizer import TextSummarizer
+from .turns import DEFAULT_GAP_TOLERANCE_SECONDS, iter_turns
 
 DEFAULT_TIMEOUT_SECONDS = 600.0
 DEFAULT_MAX_TOKENS_CAP = 4096
@@ -48,13 +82,20 @@ def run_first_three_steps(
     audio_path: str | Path,
     config_path: str | Path = "config/pipeline.yaml",
     language: str | None = None,
+    roster_path: str | Path | None = None,
 ) -> tuple[PipelineRunOutput, Path]:
     cfg = load_config(config_path)
 
     runs_root = Path(cfg.get("output", {}).get("runs_dir", "data/runs"))
     run_dir = _new_run_dir(runs_root)
 
-    # --- Step 1: STT (artifact written immediately, before any LLM work) ---
+    diar_cfg = cfg.get("diarization") or {}
+    turns_cfg = cfg.get("turns") or {}
+    gap_tolerance = float(
+        turns_cfg.get("gap_tolerance_seconds", DEFAULT_GAP_TOLERANCE_SECONDS)
+    )
+
+    # --- Step 1: STT (timed segments, no LLM work yet) ---
     stt_cfg = cfg["stt"]
     try:
         stt = SpeechToTextEngine(
@@ -68,7 +109,62 @@ def run_first_three_steps(
         raise
     except Exception as exc:  # noqa: BLE001 - re-raised with run context
         raise PipelineStepError("stt", run_dir=run_dir, cause=exc) from exc
-    (run_dir / "01_raw_transcript.txt").write_text(stt_res.content + "\n", encoding="utf-8")
+
+    # --- Step 2: diarization (optional; failure degrades, never aborts) ---
+    spans = None
+    detection_status = "disabled"
+    failure_reason: str | None = None
+    diarization_enabled = bool(diar_cfg.get("enabled", False))
+    diarization_seconds = 0.0
+    if diarization_enabled:
+        diarization_start = time.perf_counter()
+        try:
+            spans = run_diarization(
+                audio_path,
+                model_id=diar_cfg.get("model", DEFAULT_DIARIZATION_MODEL),
+                token=diar_cfg.get("token"),
+            )
+            detection_status = "ok"
+        except DiarizationUnavailableError as exc:
+            spans = None
+            detection_status = "unavailable"
+            failure_reason = exc.reason
+        diarization_seconds = time.perf_counter() - diarization_start
+
+    diarization_payload = {
+        "enabled": diarization_enabled,
+        "model": diar_cfg.get("model", DEFAULT_DIARIZATION_MODEL),
+        "detection_status": detection_status,
+        "failure_reason": failure_reason,
+        "label_count": len({span.label for span in spans}) if spans else 0,
+        "spans": [span.model_dump() for span in spans] if spans else [],
+    }
+    (run_dir / "diarization.json").write_text(
+        json.dumps(diarization_payload, indent=2) + "\n", encoding="utf-8"
+    )
+
+    # --- Roster and attribution record (a hint, never a constraint) ---
+    roster = load_roster(roster_path)
+    attribution = build_attribution(
+        detection_status, spans, roster, failure_reason=failure_reason
+    )
+
+    # --- Step 3: turn formation (append-only raw turns, written as produced) ---
+    raw_turns_path = run_dir / "01_raw_turns.jsonl"
+    raw_turns = []
+    with raw_turns_path.open("a", encoding="utf-8") as f:
+        for turn in iter_turns(
+            stt_res.segments,
+            spans=spans,
+            gap_tolerance_seconds=gap_tolerance,
+        ):
+            # Roster names replace detected labels in the output turns; the
+            # raw spans in diarization.json stay the untouched model evidence.
+            named = attribution.label_to_name.get(turn.speaker, turn.speaker)
+            turn = turn.model_copy(update={"speaker": named})
+            f.write(turn.model_dump_json() + "\n")
+            f.flush()
+            raw_turns.append(turn)
 
     llm_cfg = cfg["llm"]
     steps_cfg = llm_cfg["steps"]
@@ -78,7 +174,7 @@ def run_first_three_steps(
         "context_window_sentences", DEFAULT_CONTEXT_WINDOW_SENTENCES
     )
 
-    # --- Step 2: cleaning (chunked for long transcripts) ---
+    # --- Step 4: cleaning (turn groups; 02 rewritten after each batch) ---
     cleaner_cfg = steps_cfg["cleaner"]
     cleaner = TranscriptCleaner(
         client=_build_client(llm_cfg, cleaner_cfg),
@@ -87,8 +183,17 @@ def run_first_three_steps(
         max_chunk_tokens=max_chunk_tokens,
         context_window_sentences=context_window_sentences,
     )
+    cleaned_turns_path = run_dir / "02_cleaned_turns.json"
+
+    def _persist_cleaned(cleaned_so_far: list) -> None:
+        cleaned_turns_path.write_text(
+            json.dumps([turn.model_dump() for turn in cleaned_so_far], indent=2)
+            + "\n",
+            encoding="utf-8",
+        )
+
     try:
-        clean_res = cleaner.clean(stt_res.content)
+        clean_res = cleaner.clean_turns(raw_turns, on_chunk=_persist_cleaned)
     except PipelineStepError:
         raise
     except Exception as exc:  # noqa: BLE001 - re-raised with run context
@@ -98,9 +203,9 @@ def run_first_three_steps(
             chunk_index=getattr(exc, "chunk_index", None),
             cause=exc,
         ) from exc
-    (run_dir / "02_cleaned_text.txt").write_text(clean_res.content + "\n", encoding="utf-8")
+    _persist_cleaned(clean_res.turns)
 
-    # --- Step 3: summarization ---
+    # --- Step 5: summarization (receives text, as before) ---
     sum_cfg = steps_cfg["summarizer"]
     summarizer = TextSummarizer(
         client=_build_client(llm_cfg, sum_cfg),
@@ -108,8 +213,9 @@ def run_first_three_steps(
         temperature=sum_cfg.get("temperature", 0.4),
         max_chunk_tokens=max_chunk_tokens,
     )
+    cleaned_text = " ".join(turn.text for turn in clean_res.turns)
     try:
-        sum_res = summarizer.summarize(clean_res.content)
+        sum_res = summarizer.summarize(cleaned_text)
     except PipelineStepError:
         raise
     except Exception as exc:  # noqa: BLE001 - re-raised with run context
@@ -121,16 +227,23 @@ def run_first_three_steps(
         ) from exc
     (run_dir / "03_summary.md").write_text(sum_res.content + "\n", encoding="utf-8")
 
+    timings = {
+        "stt": round(stt_res.elapsed_seconds, 2),
+        "cleaner": round(clean_res.elapsed_seconds, 2),
+        "summarizer": round(sum_res.elapsed_seconds, 2),
+    }
+    if diarization_enabled:
+        timings["diarization"] = round(diarization_seconds, 2)
+
     output = PipelineRunOutput(
         audio_path=str(audio_path),
-        raw_transcript=stt_res.content,
-        cleaned_text=clean_res.content,
+        raw_turns=raw_turns,
+        cleaned_turns=clean_res.turns,
         summary=sum_res.content,
-        timings_seconds={
-            "stt": round(stt_res.elapsed_seconds, 2),
-            "cleaner": round(clean_res.elapsed_seconds, 2),
-            "summarizer": round(sum_res.elapsed_seconds, 2),
-        },
+        timings_seconds=timings,
+        speaker_attribution=attribution,
     )
-    (run_dir / "run_summary.json").write_text(output.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    (run_dir / "run_summary.json").write_text(
+        output.model_dump_json(indent=2) + "\n", encoding="utf-8"
+    )
     return output, run_dir
