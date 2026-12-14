@@ -8,16 +8,24 @@ stt:
 llm:
   default_base_url: "http://localhost:9091/v1"
   default_api_key: "local"
-  timeout_seconds: 120.0
+  timeout_seconds: 600.0       # per-call HTTP timeout; per-step override below
+  max_tokens_cap: 4096         # hard cap on requested generation per LLM call
+  chunking:                    # batch-path transcript chunking (sentence boundaries)
+    max_chunk_tokens: 2000     # split transcripts larger than this into chunks
+    context_window_sentences: 3  # prior cleaned sentences carried between chunks
   steps:
     cleaner:
       base_url: "http://localhost:9091/v1"
       model: "Qwen3.5-4B"
       temperature: 0.3
+      enable_thinking: false   # reasoning tokens would multiply latency at ~10 tok/s
+      # timeout_seconds: 600.0  # optional per-step override
     summarizer:
       base_url: "http://localhost:9091/v1"
       model: "Qwen3.5-4B"
       temperature: 0.4
+      enable_thinking: false
+      # timeout_seconds: 600.0  # optional per-step override
 
 output:
   runs_dir: "data/runs"

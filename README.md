@@ -42,9 +42,35 @@ The streaming source is configured in `config/pipeline.yaml` under `source.type`
 
 Each run writes to a timestamped directory under `data/runs/`:
 
-- Batch: transcript, cleaned transcript, and summary artifacts.
+- Batch: `01_raw_transcript.txt`, `02_cleaned_text.txt`, `03_summary.md`, `run_summary.json`.
+  Artifacts are written **incrementally**: the run directory is created at start and each
+  file appears as soon as its step completes, so a failure in a later step never destroys
+  earlier work. When a step fails, the CLI prints the failing step (and chunk, when the
+  input was chunked) plus the run directory holding any partial artifacts, and exits non-zero.
 - Streaming: `raw_transcript.jsonl` (+ `.txt`), `cleaned_transcript.jsonl` (+ `.txt`),
   `lag_metrics.jsonl`, `stream_summary.json`.
+
+## Batch pipeline: long recordings, bounded LLM calls
+
+Long transcripts are split at sentence boundaries (`llm.chunking.max_chunk_tokens`,
+default 2000 estimated tokens) and each chunk gets its own LLM call; consecutive chunks
+carry a bounded window of prior cleaned sentences (`llm.chunking.context_window_sentences`,
+default 3) as context only. The summarizer uses the same chunk budget, falling back to
+map-reduce when the cleaned text exceeds it.
+
+LLM calls are bounded and thinking is off by default:
+
+| Config key | Default | Meaning |
+|---|---|---|
+| `llm.timeout_seconds` | `600.0` | Per-call HTTP timeout (overridable per step via `llm.steps.<step>.timeout_seconds`) |
+| `llm.max_tokens_cap` | `4096` | Hard cap on requested generation per call (always an integer) |
+| `llm.steps.<step>.enable_thinking` | `false` | Request model thinking/reasoning output off; if the server returns reasoning content anyway, it is excluded from the output and flagged as `reasoning_content_unexpected` in step metadata |
+| `llm.chunking.max_chunk_tokens` | `2000` | Transcript chunk size for cleaning/summarizing |
+| `llm.chunking.context_window_sentences` | `3` | Prior cleaned sentences carried between chunks |
+
+Thinking stays disabled by default because reasoning tokens are generated before any
+visible answer: at local generation speeds (~10 tokens/sec) they would multiply cleaning
+latency several-fold with no benefit for punctuation/typo fixing.
 
 ## Tests
 

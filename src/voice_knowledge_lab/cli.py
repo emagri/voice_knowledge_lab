@@ -1,6 +1,8 @@
 import argparse
+import sys
 
 from .pipeline import run_first_three_steps
+from .schemas import PipelineStepError
 from .streaming_pipeline import run_streaming_pipeline
 
 
@@ -46,11 +48,20 @@ def main() -> None:
     if not args.audio:
         parser.error("the following arguments are required: audio (or use --stream)")
 
-    result, run_dir = run_first_three_steps(
-        audio_path=args.audio,
-        config_path=args.config,
-        language=args.language,
-    )
+    try:
+        result, run_dir = run_first_three_steps(
+            audio_path=args.audio,
+            config_path=args.config,
+            language=args.language,
+        )
+    except PipelineStepError as exc:
+        where = f"step '{exc.step_name}'"
+        if exc.chunk_index is not None:
+            where += f", chunk {exc.chunk_index}"
+        print(f"ERROR: pipeline failed at {where}: {exc.cause}", file=sys.stderr)
+        if exc.run_dir is not None:
+            print(f"Partial artifacts (if any): {exc.run_dir}", file=sys.stderr)
+        raise SystemExit(1)
     print(f"Saved artifacts to: {run_dir}")
     print(f"Timings (s): {result.timings_seconds}")
     print("\n--- SUMMARY ---\n")
