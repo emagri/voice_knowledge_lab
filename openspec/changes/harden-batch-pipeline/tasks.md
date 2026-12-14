@@ -27,6 +27,12 @@
 
 - [x] 5.1 End-to-end run on a long recording (the ~30-minute astronomy log or a synthetic long transcript): confirm all artifacts are written, cleaning completes chunk-by-chunk without timeout, and step metadata shows thinking disabled with no unexpected reasoning content. Verify: run dir contents + `run_summary.json` timings for a completed long-file run.
 
+## 6. STT fix for long dynamic recordings (found during 5.1 verification)
+
+- [x] 6.1 Make `SpeechToTextEngine.transcribe` slice-based: decode once, cut at VAD silence gaps near `stt.slice_seconds` boundaries (default 180s, ±8s search, exact-target fallback), transcribe each slice independently (local normalization), concatenate texts; add `stt.slice_seconds` to `config/pipeline.yaml`; unit tests for short-file single-call path, slice cutting at silences, fallback cut, empty audio, language pass-through, and shipped-config key. Verify: `uv run --with pytest pytest tests/ -q` passes.
+- [x] 6.2 Document the incident: `stt-preamble-loss-diagnosis.md` (problem, considerations, motivation of the fix) and correct the falsified "faster-whisper handles whole files fine" assumption in `design.md`. Verify: docs reference the diagnosis and the new `stt.slice_seconds` key.
+- [x] 6.3 Re-run the 5.1 end-to-end pipeline on `data/samples/acidbath_garson_jf.mp3`: the raw transcript must start with the LibriVox preamble and still contain the complete story and outro. Verify: new run dir `01_raw_transcript.txt` head/tail + `run_summary.json` timings.
+
 ## Workflow follow-up
 
 - Archive this change with the openspec archive workflow once implemented and verified.

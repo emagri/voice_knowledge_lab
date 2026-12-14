@@ -4,6 +4,10 @@ stt:
                             # "small" is noticeably better on Italian proper nouns & loanwords than "base"
   device: "cpu"
   compute_type: "int8"      # fast on CPU without dedicated AI accelerators
+  slice_seconds: 180        # long files are transcribed in slices of this length, cut at VAD
+                            # silence gaps; keeps faster-whisper's feature normalization local
+                            # per slice (quiet content on long dynamic recordings was being
+                            # dropped otherwise - see the change's stt-preamble-loss-diagnosis.md)
 
 llm:
   default_base_url: "http://localhost:9091/v1"

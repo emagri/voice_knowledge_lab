@@ -7,7 +7,7 @@ import yaml
 from .cleaner import TranscriptCleaner
 from .llm_client import LlamaServerClient
 from .schemas import PipelineRunOutput, PipelineStepError
-from .stt import SpeechToTextEngine
+from .stt import DEFAULT_SLICE_SECONDS, SpeechToTextEngine
 from .summarizer import TextSummarizer
 
 DEFAULT_TIMEOUT_SECONDS = 600.0
@@ -61,6 +61,7 @@ def run_first_three_steps(
             model_size=stt_cfg["model_size"],
             device=stt_cfg["device"],
             compute_type=stt_cfg["compute_type"],
+            slice_seconds=stt_cfg.get("slice_seconds", DEFAULT_SLICE_SECONDS),
         )
         stt_res = stt.transcribe(audio_path, language=language)
     except PipelineStepError:

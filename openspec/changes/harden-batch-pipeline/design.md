@@ -28,6 +28,7 @@ The batch pipeline (`src/voice_knowledge_lab/pipeline.py::run_first_three_steps`
 ### 1. Chunk the transcript, not the audio
 The batch STT step transcribes the whole file in one pass (fast enough on CPU for 30 min). The bottleneck is LLM generation, so chunking happens on text between STT and the LLM steps.
 - *Alternative considered*: reuse the streaming audio chunker for the batch path — rejected: it changes STT semantics, adds complexity, and doesn't address the summarizer step.
+- *Correction (found during 5.1 verification)*: "one pass" is still true, but faster-whisper's whole-file VAD path does **not** handle long dynamic recordings correctly — it silently drops quiet content (see decision 8 and `stt-preamble-loss-diagnosis.md`). The STT step now slices the audio internally; the design choice "chunk the transcript, not the audio" otherwise stands.
 
 ### 2. Sentence-boundary chunking with a carried context window
 Split the transcript into chunks of at most `max_chunk_tokens` (estimated as chars/3, consistent with the existing heuristic) at sentence boundaries; prepend the last N cleaned sentences of the previous chunk as context (mirrors `pipeline.cleaner.context_window_sentences` in the streaming config). Reuse the same config key names where possible.
@@ -50,6 +51,12 @@ Create the run dir at function start; write `01_raw_transcript.txt` immediately 
 
 ### 7. Timeouts
 Keep `llm.timeout_seconds` global but re-size the default to 600s; with chunked calls the per-call generation is bounded by the token cap, so a generous timeout is safe. Per-step override (`llm.steps.<step>.timeout_seconds`) is a cheap addition.
+
+### 8. Slice-based batch STT (added during 5.1 verification)
+Task 5.1's end-to-end run exposed a silent STT defect: faster-whisper's `vad_filter=True` path concatenates all detected speech into one array and normalizes its log-mel spectrogram against the **global** max, so quiet passages (e.g. a 21s preamble) are distorted against loud passages minutes later and dropped by the decoder without any error. Full analysis, evidence, and ruled-out alternatives (including faster-whisper's `BatchedInferencePipeline`, which fixes the preamble but loses soft-spoken outros): see `stt-preamble-loss-diagnosis.md`.
+
+Fix: `SpeechToTextEngine.transcribe` decodes the file once, then transcribes it in slices (`stt.slice_seconds`, default 180s) cut at VAD silence gaps near the target boundaries (±8s search, exact-target fallback). Each slice is an independent `transcribe` call, so normalization is local to the slice (the original per-window Whisper behavior), the gentle per-slice VAD (`min_silence_duration_ms=2000`) and temperature fallback are preserved, and cutting inside silences avoids any overlap/dedup machinery. Short files (< one slice) behave exactly as before; the streaming pipeline is untouched (it transcribes ≤30s chunks independently via the raw model).
+- *Alternative considered*: switch to `BatchedInferencePipeline` — rejected: verified to lose the first half of the file's outro (aggressive `min_silence_duration_ms=160` VAD trims soft speech).
 
 ## Risks / Trade-offs
 

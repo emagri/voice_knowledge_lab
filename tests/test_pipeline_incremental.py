@@ -28,7 +28,7 @@ MINIMAL_CONFIG = {
 class StubSTTEngine:
     """Replaces SpeechToTextEngine: no model loading."""
 
-    def __init__(self, model_size, device, compute_type):
+    def __init__(self, model_size, device, compute_type, slice_seconds=180.0):
         pass
 
     def transcribe(self, audio_path, language=None):

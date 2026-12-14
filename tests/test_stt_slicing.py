@@ -1,0 +1,179 @@
+"""Unit tests for slice-based batch STT (change harden-batch-pipeline, task 6.1).
+
+faster-whisper's whole-file VAD path normalizes log-mel features against the global
+max of the concatenated speech array, silently dropping quiet content on long dynamic
+recordings (see openspec/changes/harden-batch-pipeline/stt-preamble-loss-diagnosis.md).
+SpeechToTextEngine.transcribe now slices the audio at VAD silence gaps so every
+transcribe call normalizes locally.
+"""
+
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import numpy as np
+
+from voice_knowledge_lab import stt as stt_module
+from voice_knowledge_lab.pipeline import load_config
+from voice_knowledge_lab.stt import SpeechToTextEngine
+
+SR = 16000
+
+
+class FakeSegment:
+    def __init__(self, text: str):
+        self.text = text
+
+
+class FakeInfo:
+    language = "en"
+    language_probability = 0.75
+
+
+class FakeModel:
+    """Records every transcribe call; returns preset segment texts per call."""
+
+    def __init__(self, outputs_per_call):
+        self.outputs_per_call = outputs_per_call
+        self.calls = []  # list of (audio_array, kwargs)
+
+    def transcribe(self, audio, language=None, vad_filter=False):
+        self.calls.append((audio, {"language": language, "vad_filter": vad_filter}))
+        index = min(len(self.calls) - 1, len(self.outputs_per_call) - 1)
+        return iter([FakeSegment(t) for t in self.outputs_per_call[index]]), FakeInfo()
+
+
+def region(start_s: float, end_s: float) -> dict:
+    return {"start": int(start_s * SR), "end": int(end_s * SR)}
+
+
+def build_engine(outputs_per_call, duration_s, regions, slice_seconds=180.0):
+    """Patch stt's faster-whisper dependencies; return (engine, fake_model)."""
+    fake_model = FakeModel(outputs_per_call)
+    audio = np.zeros(int(duration_s * SR), dtype=np.float32)
+    patches = [
+        mock.patch.object(stt_module, "WhisperModel", return_value=fake_model),
+        mock.patch.object(stt_module, "decode_audio", return_value=audio),
+        mock.patch.object(stt_module, "get_speech_timestamps", return_value=regions),
+    ]
+    for p in patches:
+        p.start()
+    engine = SpeechToTextEngine(
+        model_size="fake", device="cpu", compute_type="int8",
+        slice_seconds=slice_seconds,
+    )
+    return engine, fake_model, patches
+
+
+class TestShortFile(unittest.TestCase):
+    """Files shorter than one slice behave exactly as before: a single call."""
+
+    def test_single_call_whole_array(self):
+        engine, fake, patches = build_engine([["alpha beta"]], duration_s=100, regions=[])
+        try:
+            result = engine.transcribe("fake.wav")
+        finally:
+            for p in patches:
+                p.stop()
+        self.assertEqual(len(fake.calls), 1)
+        self.assertEqual(len(fake.calls[0][0]), 100 * SR)  # whole array
+        self.assertEqual(fake.calls[0][1], {"language": None, "vad_filter": True})
+        self.assertEqual(result.content, "alpha beta")
+        self.assertEqual(result.metadata["detected_language"], "en")
+        self.assertEqual(result.metadata["language_probability"], 0.75)
+
+
+class TestSlicing(unittest.TestCase):
+    def test_long_file_cut_at_silence_gaps(self):
+        # 600s file, 180s slices -> targets at 180s, 360s, 540s; VAD gaps centered
+        # exactly on the first two (179-181s and 359-361s), none near 540s.
+        regions = [region(0, 179), region(181, 359), region(361, 600)]
+        engine, fake, patches = build_engine(
+            [["alpha"], ["beta"], ["gamma"], ["delta"]],
+            duration_s=600,
+            regions=regions,
+        )
+        try:
+            result = engine.transcribe("fake.wav")
+        finally:
+            for p in patches:
+                p.stop()
+        self.assertEqual(len(fake.calls), 4)
+        lengths = [len(call[0]) for call in fake.calls]
+        self.assertEqual(lengths, [180 * SR, 180 * SR, 180 * SR, 60 * SR])
+        self.assertEqual(result.content, "alpha beta gamma delta")
+
+    def test_fallback_cut_when_no_silence_nearby(self):
+        # One continuous region: no gaps -> cuts fall back to the exact targets.
+        regions = [region(0, 600)]
+        engine, fake, patches = build_engine(
+            [["a"], ["b"], ["c"]], duration_s=600, regions=regions
+        )
+        try:
+            engine.transcribe("fake.wav")
+        finally:
+            for p in patches:
+                p.stop()
+        lengths = [len(call[0]) for call in fake.calls]
+        self.assertEqual(lengths, [180 * SR, 180 * SR, 180 * SR, 60 * SR])
+
+    def test_gap_far_from_target_does_not_snap(self):
+        # Gap midpoint at 250s is 70s from the 180s target (> 8s window): the cut
+        # must stay at the exact target, giving a 250s first slice.
+        regions = [region(0, 249), region(251, 600)]
+        engine, fake, patches = build_engine(
+            [["a"], ["b"]], duration_s=600, regions=regions
+        )
+        try:
+            engine.transcribe("fake.wav")
+        finally:
+            for p in patches:
+                p.stop()
+        lengths = [len(call[0]) for call in fake.calls]
+        # targets 180s, 360s, 540s: no gap nearby any of them -> exact cuts
+        self.assertEqual(lengths, [180 * SR, 180 * SR, 180 * SR, 60 * SR])
+
+
+class TestEdgeCases(unittest.TestCase):
+    def test_empty_audio(self):
+        engine, fake, patches = build_engine([["ignored"]], duration_s=0, regions=[])
+        try:
+            result = engine.transcribe("fake.wav")
+        finally:
+            for p in patches:
+                p.stop()
+        self.assertEqual(result.content, "")
+        self.assertEqual(len(fake.calls), 0)
+        self.assertIsNone(result.metadata["detected_language"])
+
+    def test_language_passthrough(self):
+        engine, fake, patches = build_engine([["a"], ["b"], ["c"]], 600, [region(0, 600)])
+        try:
+            engine.transcribe("fake.wav", language="it")
+        finally:
+            for p in patches:
+                p.stop()
+        for _, kwargs in fake.calls:
+            self.assertEqual(kwargs["language"], "it")
+            self.assertTrue(kwargs["vad_filter"])
+
+    def test_empty_segment_texts_skipped(self):
+        engine, fake, patches = build_engine(
+            [["  ", "keep me", "also "]], duration_s=100, regions=[]
+        )
+        try:
+            result = engine.transcribe("fake.wav")
+        finally:
+            for p in patches:
+                p.stop()
+        self.assertEqual(result.content, "keep me also")
+
+
+class TestShippedConfig(unittest.TestCase):
+    def test_shipped_config_has_slice_seconds(self):
+        cfg = load_config(Path(__file__).resolve().parents[1] / "config" / "pipeline.yaml")
+        self.assertEqual(cfg["stt"]["slice_seconds"], 180)
+
+
+if __name__ == "__main__":
+    unittest.main()
