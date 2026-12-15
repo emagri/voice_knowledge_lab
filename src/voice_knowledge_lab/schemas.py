@@ -150,6 +150,10 @@ class PipelineRunOutput(BaseModel):
     summary: str
     timings_seconds: dict[str, float]
     speaker_attribution: SpeakerAttribution | None = None
+    # Per-step metadata written into run_summary.json (e.g. the cleaner's
+    # chunk/unparseable/implausible counts, change
+    # fix-cleaned-turn-parsing-and-diarization-env).
+    steps: dict[str, dict[str, str | float | int | None]] = Field(default_factory=dict)
 
 
 

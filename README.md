@@ -31,6 +31,13 @@ A fresh machine needs these one-time steps:
    The extra is optional: with `diarization.enabled: false` (the default) the
    diarizer is never imported and torch is not needed.
 
+   **Warning — re-syncs remove the extra.** `uv sync` is an exact sync: a later
+   bare `uv sync` (or `uv sync` with any other extra set) silently uninstalls
+   `pyannote.audio` and `torch`, and the next diarized run degrades with
+   `No module named 'torch'`. Run diarized batches with
+   `uv run --extra diarization ...` — `--extra` on `uv run` guarantees the
+   packages at run time, and plain `uv run` never strips them.
+
 2. **Accept the model conditions** on Hugging Face, with your account:
 
    - `pyannote/speaker-diarization-community-1` — the default pipeline used
@@ -54,7 +61,17 @@ A fresh machine needs these one-time steps:
    The token is read automatically from `~/.cache/huggingface/token` or the
    `HF_TOKEN` environment variable; no code change is needed.
 
-After these steps a run with `diarization.enabled: true` works out of the box.
+After these steps a diarized batch run works out of the box:
+
+```bash
+uv run --extra diarization voice-knowledge-lab data/samples/Patrimoniale.mp3 \
+    --config config/pipeline_diarization.yaml
+```
+
+(`config/pipeline_diarization.yaml` is a copy of `config/pipeline.yaml` with
+`diarization.enabled: true`; the `turns.max_turn_duration_seconds` key bounds
+turn length so continuous audio never collapses into one oversized turn.)
+
 If the gate blocks the download anyway (conditions not accepted, no token,
 network error), the run **degrades, it does not fail**: it completes with a
 single constant speaker label (`SPEAKER_0`) and records

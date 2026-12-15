@@ -57,6 +57,33 @@ CLEAN_TURNS_CHUNK_SYSTEM_PROMPT = (
 )
 
 _JSON_ARRAY = re.compile(r"\[.*\]", re.DOTALL)
+_ECHO_MARKER = re.compile(r"^\[(\d+)\][ \t]*", re.MULTILINE)
+
+
+def recover_numbered_echo(response: str, expected_count: int) -> list[str] | None:
+    """Recover cleaned strings from a response echoing the prompt numbering.
+
+    When the model replies ``[0] <cleaned text>`` per turn instead of a JSON
+    array (observed on small local models for oversized single-turn groups,
+    change fix-cleaned-turn-parsing-and-diarization-env), the text following
+    each line-anchored marker is the cleaned string for that turn index.
+
+    Recovery is strict: the markers must be exactly ``0 .. expected_count-1``
+    (matching the prompt numbering, ascending from zero, no gaps, no extras).
+    Anything else — missing, extra, mis-ordered, duplicated, or an empty
+    piece — returns ``None`` so the caller falls back to raw-text repair.
+    """
+    matches = list(_ECHO_MARKER.finditer(response))
+    if [int(m.group(1)) for m in matches] != list(range(expected_count)):
+        return None
+    texts: list[str] = []
+    for position, match in enumerate(matches):
+        end = matches[position + 1].start() if position + 1 < len(matches) else len(response)
+        piece = response[match.end() : end].strip()
+        if not piece:
+            return None
+        texts.append(piece)
+    return texts
 
 
 def parse_json_array(response: str) -> list[str] | None:
@@ -64,6 +91,10 @@ def parse_json_array(response: str) -> list[str] | None:
 
     Tolerates code fences and surrounding prose by extracting the first
     bracketed block; returns ``None`` when no valid array can be recovered.
+    Every item must be a string: a list of numbers (e.g. ``[0]``, a model
+    echoing the prompt's turn numbering back) is not a cleaning result and
+    must never be coerced into plausible-looking strings (change
+    fix-cleaned-turn-parsing-and-diarization-env).
     """
     text = response.strip()
     candidates = [text]
@@ -78,27 +109,67 @@ def parse_json_array(response: str) -> list[str] | None:
             parsed = json.loads(candidate)
         except (json.JSONDecodeError, ValueError):
             continue
-        if isinstance(parsed, list):
-            return [str(item) for item in parsed]
+        if isinstance(parsed, list) and all(isinstance(item, str) for item in parsed):
+            return list(parsed)
     return None
 
 
-def repair_against_input(chunk: list[Turn], cleaned: list[str] | None) -> list[str]:
+# Plausibility thresholds for cleaned strings (change
+# fix-cleaned-turn-parsing-and-diarization-env): a candidate is rejected when
+# it is numeric-only, or when the raw turn is long and the candidate is
+# drastically shorter than the raw text.
+LONG_TURN_CHARS = 200
+MIN_PLAUSIBLE_CHARS = 20
+PLAUSIBLE_LENGTH_RATIO = 0.10
+_NUMERIC_ONLY = re.compile(r"^[-+]?\d+(?:\.\d+)?$")
+
+
+def is_plausible_cleaning(raw_text: str, candidate: str) -> bool:
+    """Whether ``candidate`` is a believable cleaning of ``raw_text``.
+
+    Rejects empty and numeric-only candidates (a bare index echoed back is
+    not a cleaning result) and candidates drastically shorter than a long
+    raw turn. Short raw turns are trusted as-is: legitimate cleanings of
+    brief utterances are short.
+    """
+    candidate = candidate.strip()
+    if not candidate:
+        return False
+    if _NUMERIC_ONLY.match(candidate):
+        return False
+    if (
+        len(raw_text) >= LONG_TURN_CHARS
+        and len(candidate) < max(MIN_PLAUSIBLE_CHARS, PLAUSIBLE_LENGTH_RATIO * len(raw_text))
+    ):
+        return False
+    return True
+
+
+def repair_against_input(
+    chunk: list[Turn], cleaned: list[str] | None
+) -> tuple[list[str], int]:
     """Align a parsed array to the input turns by index.
 
     A short array leaves trailing turns with their raw text; extra entries are
-    ignored; ``None`` (unparseable response) keeps every raw text. The model
+    ignored; ``None`` (unparseable response) keeps every raw text. Implausible
+    candidates (see :func:`is_plausible_cleaning`) are rejected in favour of
+    the raw text and counted. Returns ``(texts, rejected_count)``. The model
     is never trusted to have preserved the turn list itself.
     """
     if cleaned is None:
-        return [turn.text for turn in chunk]
+        return [turn.text for turn in chunk], 0
     texts: list[str] = []
+    rejected = 0
     for position, turn in enumerate(chunk):
-        if position < len(cleaned) and cleaned[position].strip():
-            texts.append(cleaned[position].strip())
+        candidate = cleaned[position].strip() if position < len(cleaned) else ""
+        if not candidate:
+            texts.append(turn.text)
+        elif is_plausible_cleaning(turn.text, candidate):
+            texts.append(candidate)
         else:
             texts.append(turn.text)
-    return texts
+            rejected += 1
+    return texts, rejected
 
 
 def build_turn_prompts(group: list[Turn], context_text: str) -> tuple[str, str]:
@@ -195,6 +266,7 @@ class TranscriptCleaner:
         cleaned: list[Turn] = []
         cleaned_text_parts: list[str] = []
         unparseable_chunks = 0
+        implausible_cleaned_turns = 0
 
         for index, group in enumerate(groups):
             context = last_sentences(" ".join(cleaned_text_parts), self.context_window_sentences)
@@ -213,8 +285,11 @@ class TranscriptCleaner:
                 raise
             parsed = parse_json_array(result.content)
             if parsed is None:
+                parsed = recover_numbered_echo(result.content, len(group))
+            if parsed is None:
                 unparseable_chunks += 1
-            texts = repair_against_input(group, parsed)
+            texts, rejected = repair_against_input(group, parsed)
+            implausible_cleaned_turns += rejected
             for position, turn in enumerate(group):
                 cleaned.append(
                     turn.model_copy(update={"index": len(cleaned), "text": texts[position]})
@@ -229,5 +304,6 @@ class TranscriptCleaner:
             metadata={
                 "chunks": len(groups),
                 "unparseable_chunks": unparseable_chunks,
+                "implausible_cleaned_turns": implausible_cleaned_turns,
             },
         )

@@ -1,0 +1,84 @@
+# Batch config with speaker diarization enabled.
+# Copy of config/pipeline.yaml with diarization.enabled: true.
+# Prerequisites (one-time, see README "Speaker diarization: setup prerequisites"):
+#   uv sync --extra diarization
+#   accept conditions for pyannote/speaker-diarization-community-1 on huggingface.co
+#   hf auth login   (or export HF_TOKEN=hf_...)
+# If the gate blocks the download, the run degrades to SPEAKER_0 (does not fail).
+
+stt:
+  model_size: "/mnt/LLMs/models/faster-whisper-small"
+                            # tiny, base, small, medium, large-v3
+                            # "small" is noticeably better on Italian proper nouns & loanwords than "base"
+  device: "cpu"
+  compute_type: "int8"      # fast on CPU without dedicated AI accelerators
+  slice_seconds: 180        # long files are transcribed in slices of this length, cut at VAD
+                            # silence gaps; keeps faster-whisper's feature normalization local
+                            # per slice (quiet content on long dynamic recordings was being
+                            # dropped otherwise - see the change's stt-preamble-loss-diagnosis.md)
+
+llm:
+  default_base_url: "http://localhost:9091/v1"
+  default_api_key: "local"
+  timeout_seconds: 600.0       # per-call HTTP timeout; per-step override below
+  max_tokens_cap: 4096         # hard cap on requested generation per LLM call
+  chunking:                    # batch-path transcript chunking (sentence boundaries)
+    max_chunk_tokens: 2000     # split transcripts larger than this into chunks
+    context_window_sentences: 3  # prior cleaned sentences carried between chunks
+  steps:
+    cleaner:
+      base_url: "http://localhost:9091/v1"
+      model: "Qwen3.5-4B"
+      temperature: 0.3
+      enable_thinking: false   # reasoning tokens would multiply latency at ~10 tok/s
+      # timeout_seconds: 600.0  # optional per-step override
+    summarizer:
+      base_url: "http://localhost:9091/v1"
+      model: "Qwen3.5-4B"
+      temperature: 0.4
+      enable_thinking: false
+      # timeout_seconds: 600.0  # optional per-step override
+
+turns:
+  gap_tolerance_seconds: 2.0   # consecutive segments closer than this merge into one turn
+  min_split_span_seconds: 0.75 # diarizer label groups shorter than this are treated as
+                               # flicker and do not split a segment at a speaker change
+  max_turn_duration_seconds: 120.0 # a turn never spans longer than this: continuous audio
+                               # (no silence gaps to split on) is broken at segment
+                               # boundaries, so a long recording never collapses into one
+                               # oversized turn even without speaker detection
+
+# Speaker diarization (batch path only). Optional heavy dependency:
+# `uv sync --extra diarization` installs pyannote/torch; with enabled: false
+# they are never imported. Weights are gated on Hugging Face - see README.
+diarization:
+  enabled: true
+  model: "pyannote/speaker-diarization-community-1"
+  # token: null                # optional HF token; defaults to HF_TOKEN / cached login
+
+output:
+  runs_dir: "data/runs"
+
+# Streaming pipeline: audio source settings (unused by the batch path)
+source:
+  type: "file_replay"           # file_replay | network_stream
+  path: "data/samples/Patrimoniale.mp3"   # file_replay: recorded audio file
+  url: ""                       # network_stream: stream URL (RTSP/RTP/HTTP...)
+  sample_rate: 16000            # decode/resample target for all sources
+  frame_duration_seconds: 0.1   # frames emitted per read_frames() call
+  realtime: true                # file_replay: pace emission at real time
+
+# Streaming pipeline: chunker settings (see src/voice_knowledge_lab/chunker.py)
+chunking:
+  max_duration_seconds: 30.0    # emit a chunk when reached, even without a pause
+  pause_threshold_seconds: 0.8  # silence run longer than this triggers a chunk
+  overlap_seconds: 0.5          # tail of the previous chunk prepended to the next
+  silence_rms_threshold: 0.005  # RMS below this counts as silence (float32 PCM)
+  min_duration_seconds: 3.0     # never emit a pause-boundary chunk shorter than this
+
+# Streaming pipeline: orchestration settings (see src/voice_knowledge_lab/streaming_pipeline.py)
+pipeline:
+  queue_size: 16                # bounded-queue capacity between stages
+  metrics_interval_seconds: 10.0  # how often lag metrics are written during a run
+  cleaner:
+    context_window_sentences: 3  # bounded window of prior cleaned text per cleaning call

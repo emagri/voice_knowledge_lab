@@ -12,6 +12,7 @@ from voice_knowledge_lab.schemas import SpeakerSpan, SttSegment, Turn, WordTimin
 from voice_knowledge_lab.turns import (
     CONSTANT_SPEAKER_LABEL,
     DEFAULT_GAP_TOLERANCE_SECONDS,
+    DEFAULT_MAX_TURN_DURATION_SECONDS,
     DEFAULT_MIN_SPLIT_SPAN_SECONDS,
     assign_label,
     build_turns,
@@ -90,6 +91,56 @@ class TestSegmentation(unittest.TestCase):
 
     def test_empty_input(self):
         self.assertEqual(build_turns([]), [])
+
+
+class TestTurnDurationCap(unittest.TestCase):
+    """Change fix-cleaned-turn-parsing-and-diarization-env, task 2.1."""
+
+    def test_continuous_audio_produces_multiple_bounded_turns(self):
+        # Ten contiguous 30s segments (gap 0s < any tolerance): 300s of speech
+        # with no silence to split on. Without the cap this is one turn; with
+        # a 60s cap it must become several bounded turns.
+        segments = [
+            seg(float(i) * 30.0, float(i) * 30.0 + 30.0, f"part {i}")
+            for i in range(10)
+        ]
+        uncapped = build_turns(segments, max_turn_duration_seconds=None)
+        self.assertEqual(len(uncapped), 1)  # the pre-cap failure mode
+        turns = build_turns(segments, max_turn_duration_seconds=60.0)
+        self.assertGreater(len(turns), 1)
+        for turn in turns:
+            self.assertLessEqual(turn.end_seconds - turn.start_seconds, 60.0 + 1e-9)
+        self.assertEqual(
+            " ".join(turn.text for turn in turns),
+            " ".join(segment.text for segment in segments),
+        )
+
+    def test_cap_applies_with_speaker_detection_enabled(self):
+        # One voice throughout (single span): the cap splits regardless.
+        segments = [seg(0.0, 30.0, "a"), seg(30.0, 60.0, "b"), seg(60.0, 90.0, "c")]
+        spans = [span(0.0, 100.0, "SPEAKER_A")]
+        turns = build_turns(segments, spans=spans, max_turn_duration_seconds=60.0)
+        self.assertEqual(len(turns), 2)
+        self.assertEqual([t.speaker for t in turns], ["SPEAKER_A", "SPEAKER_A"])
+
+    def test_oversized_single_segment_is_not_split(self):
+        # Segments are never split, even by the cap.
+        segments = [seg(0.0, 300.0, "one giant utterance")]
+        turns = build_turns(segments, max_turn_duration_seconds=60.0)
+        self.assertEqual(len(turns), 1)
+        self.assertAlmostEqual(turns[0].end_seconds - turns[0].start_seconds, 300.0)
+
+    def test_default_cap_is_120_seconds(self):
+        self.assertEqual(DEFAULT_MAX_TURN_DURATION_SECONDS, 120.0)
+        # 10 contiguous 30s segments split at the default cap: turns of 120s
+        # hold 4 segments; 10 segments -> 3 turns (4 + 4 + 2).
+        segments = [
+            seg(float(i) * 30.0, float(i) * 30.0 + 30.0, f"part {i}")
+            for i in range(10)
+        ]
+        turns = build_turns(segments)
+        self.assertEqual(len(turns), 3)
+        self.assertAlmostEqual(turns[0].end_seconds - turns[0].start_seconds, 120.0)
 
 
 class TestLabelAssignment(unittest.TestCase):

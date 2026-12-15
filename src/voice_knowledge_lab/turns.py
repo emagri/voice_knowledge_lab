@@ -6,7 +6,10 @@ into speaker turns (:class:`~voice_knowledge_lab.schemas.Turn`):
 - A segment is never split; turns are unions of whole segments.
 - Consecutive segments merge into one turn while their gap stays within
   ``gap_tolerance_seconds`` (silence longer than the tolerance forces a new
-  turn) and they carry the same speaker label.
+  turn), they carry the same speaker label, and adding the next segment
+  would not push the turn past ``max_turn_duration_seconds`` (the bound
+  keeps continuous audio — no silence gaps to split on — from collapsing
+  into one oversized turn; change fix-cleaned-turn-parsing-and-diarization-env).
 - Speaker labels come from diarizer spans by **majority overlap** when
   detection ran; without spans (detection disabled) every segment gets
   ``constant_label``, and the output structure is identical either way.
@@ -25,6 +28,10 @@ DEFAULT_GAP_TOLERANCE_SECONDS = 2.0
 # Label groups shorter than this are treated as diarizer flicker and merged
 # into their larger neighbour instead of splitting a segment (design decision 9).
 DEFAULT_MIN_SPLIT_SPAN_SECONDS = 0.75
+# A turn never spans longer than this: when the next segment would push past
+# the cap, the turn ends at the last segment boundary within the cap. A single
+# segment longer than the cap still stays whole (segments are never split).
+DEFAULT_MAX_TURN_DURATION_SECONDS = 120.0
 
 
 def _overlap_seconds(a_start: float, a_end: float, b_start: float, b_end: float) -> float:
@@ -70,12 +77,15 @@ def iter_turns(
     spans: list[SpeakerSpan] | None = None,
     gap_tolerance_seconds: float = DEFAULT_GAP_TOLERANCE_SECONDS,
     constant_label: str = CONSTANT_SPEAKER_LABEL,
+    max_turn_duration_seconds: float | None = DEFAULT_MAX_TURN_DURATION_SECONDS,
 ):
     """Yield turns as they close, in audio order (lazy, for incremental writes).
 
     ``spans`` are the diarizer's ``(start, end, label)`` spans; ``None`` means
     detection is disabled and every turn carries ``constant_label``. Turns are
-    numbered from 0. A segment is never split across turns.
+    numbered from 0. A segment is never split across turns. ``max_turn_duration_seconds``
+    bounds turn length (``None`` disables the bound): a segment that would push
+    the current turn past the cap starts a new turn instead.
     """
     ordered = sorted(segments, key=lambda s: s.start_seconds)
 
@@ -90,7 +100,16 @@ def iter_turns(
             current = [segment.start_seconds, segment.end_seconds, label, [segment.text]]
             continue
         gap = segment.start_seconds - current[1]
-        if label == current[2] and gap <= gap_tolerance_seconds:
+        prospective_end = max(current[1], segment.end_seconds)
+        exceeds_cap = (
+            max_turn_duration_seconds is not None
+            and (prospective_end - current[0]) > max_turn_duration_seconds
+        )
+        if (
+            label == current[2]
+            and gap <= gap_tolerance_seconds
+            and not exceeds_cap
+        ):
             current[1] = max(current[1], segment.end_seconds)
             current[3].append(segment.text)
         else:
@@ -281,12 +300,19 @@ def build_turns(
     spans: list[SpeakerSpan] | None = None,
     gap_tolerance_seconds: float = DEFAULT_GAP_TOLERANCE_SECONDS,
     constant_label: str = CONSTANT_SPEAKER_LABEL,
+    max_turn_duration_seconds: float | None = DEFAULT_MAX_TURN_DURATION_SECONDS,
 ) -> list[Turn]:
     """Group ``segments`` into an ordered list of turns.
 
     Thin wrapper over :func:`iter_turns`; see there for the semantics.
     """
     turns: list[Turn] = []
-    for turn in iter_turns(segments, spans, gap_tolerance_seconds, constant_label):
+    for turn in iter_turns(
+        segments,
+        spans,
+        gap_tolerance_seconds,
+        constant_label,
+        max_turn_duration_seconds,
+    ):
         turns.append(turn.model_copy(update={"index": len(turns)}))
     return turns

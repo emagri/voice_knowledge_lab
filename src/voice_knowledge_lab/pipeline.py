@@ -44,6 +44,7 @@ from .stt import DEFAULT_SLICE_SECONDS, SpeechToTextEngine
 from .summarizer import TextSummarizer
 from .turns import (
     DEFAULT_GAP_TOLERANCE_SECONDS,
+    DEFAULT_MAX_TURN_DURATION_SECONDS,
     DEFAULT_MIN_SPLIT_SPAN_SECONDS,
     iter_turns,
     split_segments,
@@ -98,6 +99,11 @@ def run_first_three_steps(
     turns_cfg = cfg.get("turns") or {}
     gap_tolerance = float(
         turns_cfg.get("gap_tolerance_seconds", DEFAULT_GAP_TOLERANCE_SECONDS)
+    )
+    max_turn_duration = float(
+        turns_cfg.get(
+            "max_turn_duration_seconds", DEFAULT_MAX_TURN_DURATION_SECONDS
+        )
     )
 
     # --- Step 1: STT (timed segments, no LLM work yet) ---
@@ -174,6 +180,7 @@ def run_first_three_steps(
             segments_for_turns,
             spans=spans,
             gap_tolerance_seconds=gap_tolerance,
+            max_turn_duration_seconds=max_turn_duration,
         ):
             # Roster names replace detected labels in the output turns; the
             # raw spans in diarization.json stay the untouched model evidence.
@@ -259,6 +266,7 @@ def run_first_three_steps(
         summary=sum_res.content,
         timings_seconds=timings,
         speaker_attribution=attribution,
+        steps={"cleaner": clean_res.metadata},
     )
     (run_dir / "run_summary.json").write_text(
         output.model_dump_json(indent=2) + "\n", encoding="utf-8"
