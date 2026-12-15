@@ -35,6 +35,20 @@ meeting produce structurally identical output.
 - **THEN** every turn's start and end time is measured from the beginning of the source
   recording, not from the beginning of its slice
 
+#### Scenario: One transcription segment covering several speakers is split
+
+- **WHEN** speaker detection is enabled and a transcription segment spans a speaker change
+  whose incoming label persists for at least the minimum split duration
+- **THEN** the segment becomes several turns at word boundaries, each turn carrying the
+  label of the words it contains, and no turn mixes text from both sides of that change
+
+#### Scenario: Brief label flicker does not split a turn
+
+- **WHEN** the detector assigns a label for less than the minimum split duration between
+  two longer spans
+- **THEN** the transcription segment is not split at that point, because the short span is
+  treated as detector noise rather than a speaker change
+
 ### Requirement: Speaker labels are derived from voice when detection is enabled
 
 When speaker detection is enabled, the system SHALL assign each turn a label identifying

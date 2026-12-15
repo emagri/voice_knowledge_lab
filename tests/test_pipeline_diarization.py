@@ -22,6 +22,7 @@ from voice_knowledge_lab.schemas import (
     SttSegment,
     StepResult,
     Turn,
+    WordTiming,
 )
 
 MINIMAL_CONFIG = {
@@ -241,6 +242,70 @@ class TestRosterWithDetectionDisabled(PipelineDiarizationTestBase):
             result.speaker_attribution.label_to_name, {"SPEAKER_0": "SPEAKER_0"}
         )
         self.assertEqual(result.speaker_attribution.detection_status, "disabled")
+
+
+class StraddlingSegmentSTTEngine:
+    """One word-timed segment covering two speakers (the 78% case)."""
+
+    def __init__(self, model_size, device, compute_type, slice_seconds=180.0):
+        pass
+
+    def transcribe(self, audio_path, language=None):
+        words = [
+            WordTiming(word="alpha", start_seconds=0.5, end_seconds=0.9),
+            WordTiming(word="beta", start_seconds=1.0, end_seconds=1.4),
+            WordTiming(word="gamma", start_seconds=2.0, end_seconds=2.4),
+            WordTiming(word="delta", start_seconds=2.5, end_seconds=2.9),
+        ]
+        segment = SttSegment(
+            start_seconds=0.5,
+            end_seconds=2.9,
+            text="alpha beta gamma delta",
+            words=words,
+        )
+        return BatchSttResult(segments=[segment], elapsed_seconds=0.1)
+
+
+class TestStraddlingSegmentSplit(PipelineDiarizationTestBase):
+    """Task 11.3: a segment straddling a speaker change becomes two turns."""
+
+    def setUp(self):
+        super().setUp()
+        self.cfg["diarization"] = {"enabled": True}
+        self._write_config()
+
+    def test_straddling_segment_produces_turns_on_both_sides(self):
+        spans = [
+            SpeakerSpan(start_seconds=0.0, end_seconds=1.5, label="SPEAKER_A"),
+            SpeakerSpan(start_seconds=1.9, end_seconds=3.0, label="SPEAKER_B"),
+        ]
+        with mock.patch.multiple(
+            "voice_knowledge_lab.pipeline",
+            SpeechToTextEngine=StraddlingSegmentSTTEngine,
+            TranscriptCleaner=StubCleaner,
+            TextSummarizer=StubSummarizer,
+            create=True,
+        ), mock.patch(
+            "voice_knowledge_lab.pipeline.run_diarization", return_value=spans
+        ):
+            result, run_dir = run_first_three_steps(
+                audio_path="fake.wav", config_path=str(self.config_path)
+            )
+
+        self.assertEqual(len(result.raw_turns), 2)
+        self.assertEqual(result.raw_turns[0].text, "alpha beta")
+        self.assertEqual(result.raw_turns[0].speaker, "SPEAKER_A")
+        self.assertEqual(result.raw_turns[1].text, "gamma delta")
+        self.assertEqual(result.raw_turns[1].speaker, "SPEAKER_B")
+        # Attribution survives cleaning too.
+        self.assertEqual(
+            [t.speaker for t in result.cleaned_turns], ["SPEAKER_A", "SPEAKER_B"]
+        )
+        on_disk = [
+            json.loads(line)
+            for line in (run_dir / "01_raw_turns.jsonl").read_text().splitlines()
+        ]
+        self.assertEqual([t["speaker"] for t in on_disk], ["SPEAKER_A", "SPEAKER_B"])
 
 
 class TestIncrementalTurnArtifacts(PipelineDiarizationTestBase):

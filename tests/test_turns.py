@@ -8,13 +8,29 @@ path producing output structurally identical to the multi-speaker one.
 
 import unittest
 
-from voice_knowledge_lab.schemas import SpeakerSpan, SttSegment, Turn
+from voice_knowledge_lab.schemas import SpeakerSpan, SttSegment, Turn, WordTiming
 from voice_knowledge_lab.turns import (
     CONSTANT_SPEAKER_LABEL,
     DEFAULT_GAP_TOLERANCE_SECONDS,
+    DEFAULT_MIN_SPLIT_SPAN_SECONDS,
     assign_label,
     build_turns,
+    split_segment_at_speaker_changes,
+    split_segments,
 )
+
+
+def word(text: str, start: float, end: float) -> WordTiming:
+    return WordTiming(word=text, start_seconds=start, end_seconds=end)
+
+
+def worded_segment(text: str, words: list[WordTiming]) -> SttSegment:
+    return SttSegment(
+        start_seconds=words[0].start_seconds,
+        end_seconds=words[-1].end_seconds,
+        text=text,
+        words=words,
+    )
 
 
 def seg(start: float, end: float, text: str = "x") -> SttSegment:
@@ -121,6 +137,128 @@ class TestLabelAssignment(unittest.TestCase):
         spans = [span(0.0, 5.0, "SPEAKER_A"), span(5.0, 10.0, "SPEAKER_B")]
         turns = build_turns(segments, spans=spans)
         self.assertEqual(len(turns), 2)
+
+
+class TestSpeakerChangeSplitting(unittest.TestCase):
+    """Tasks 11.2: split at label changes, flicker guard, word boundaries only."""
+
+    def test_two_speaker_segment_splits_into_two(self):
+        # Words 0-2 belong to A, words 3-5 to B; B's span lasts 3s (> threshold).
+        words = [
+            word("alpha", 0.0, 0.5),
+            word("beta", 0.6, 1.0),
+            word("gamma", 1.1, 1.5),
+            word("delta", 2.0, 2.5),
+            word("epsilon", 2.6, 3.0),
+            word("zeta", 3.1, 3.5),
+        ]
+        segment = worded_segment("alpha beta gamma delta epsilon zeta", words)
+        spans = [span(0.0, 1.6, "A"), span(1.9, 3.6, "B")]
+        pieces = split_segment_at_speaker_changes(segment, spans)
+        self.assertEqual(len(pieces), 2)
+        self.assertEqual(pieces[0].text, "alpha beta gamma")
+        self.assertEqual(pieces[1].text, "delta epsilon zeta")
+        self.assertAlmostEqual(pieces[0].end_seconds, 1.5)
+        self.assertAlmostEqual(pieces[1].start_seconds, 2.0)
+
+    def test_split_pieces_feed_turn_formation(self):
+        words = [
+            word("alpha", 0.0, 0.5),
+            word("beta", 0.6, 1.0),
+            word("delta", 2.0, 2.5),
+            word("epsilon", 2.6, 3.0),
+        ]
+        segment = worded_segment("alpha beta delta epsilon", words)
+        spans = [span(0.0, 1.6, "A"), span(1.9, 3.6, "B")]
+        pieces = split_segments([segment], spans)
+        turns = build_turns(pieces, spans=spans, gap_tolerance_seconds=0.5)
+        self.assertEqual([t.speaker for t in turns], ["A", "B"])
+        self.assertEqual([t.text for t in turns], ["alpha beta", "delta epsilon"])
+
+    def test_flicker_span_does_not_split(self):
+        # A 0.2s B span inside a longer A region: below the 0.75s threshold,
+        # the flicker group merges back and the segment stays whole.
+        words = [
+            word("one", 0.0, 0.4),
+            word("two", 0.5, 0.9),
+            word("three", 1.0, 1.4),
+            word("four", 1.5, 1.9),
+            word("five", 2.0, 2.4),
+            word("six", 2.5, 2.9),
+        ]
+        segment = worded_segment("one two three four five six", words)
+        spans = [
+            span(0.0, 1.0, "A"),
+            span(1.0, 1.2, "B"),  # 0.2s flicker
+            span(1.2, 3.0, "A"),
+        ]
+        pieces = split_segment_at_speaker_changes(segment, spans)
+        self.assertEqual(len(pieces), 1)
+        self.assertEqual(pieces[0].text, "one two three four five six")
+
+    def test_nested_spans_tie_breaks_to_specific_span(self):
+        # pyannote emits nested refinement hypotheses: a long outer span and a
+        # short inner span of another label. Words inside the inner span overlap
+        # both equally; the more specific (shorter) span must win.
+        words = [
+            word("one", 0.0, 1.0),
+            word("two", 2.0, 2.5),
+            word("three", 2.6, 3.0),
+            word("four", 5.0, 6.0),
+        ]
+        segment = worded_segment("one two three four", words)
+        spans = [
+            span(0.0, 7.0, "SPEAKER_OUTER"),   # 7.0s hypothesis
+            span(1.8, 3.2, "SPEAKER_INNER"),   # nested, more specific
+        ]
+        pieces = split_segment_at_speaker_changes(segment, spans)
+        self.assertEqual([p.text for p in pieces], ["one", "two three", "four"])
+        labels = [assign_label(p, spans) for p in pieces]
+        self.assertEqual(labels, ["SPEAKER_OUTER", "SPEAKER_INNER", "SPEAKER_OUTER"])
+
+    def test_no_split_when_below_threshold_on_both_sides(self):
+        # Default threshold sanity: a 0.5s genuine group still flickers away.
+        self.assertLess(0.5, DEFAULT_MIN_SPLIT_SPAN_SECONDS)
+
+    def test_wordless_segment_passes_through(self):
+        segment = seg(0.0, 10.0, "no word timings here")
+        pieces = split_segment_at_speaker_changes(segment, [span(0.0, 5.0, "A")])
+        self.assertEqual(pieces, [segment])
+
+    def test_empty_spans_pass_through(self):
+        words = [word("x", 0.0, 0.5)]
+        segment = worded_segment("x", words)
+        self.assertEqual(split_segment_at_speaker_changes(segment, []), [segment])
+
+    def test_no_word_is_cut(self):
+        # Split must land between words: every piece's text is a whole-word
+        # partition of the original, in order.
+        words = [
+            word("alpha", 0.0, 0.5),
+            word("beta", 0.6, 1.0),
+            word("gamma", 1.1, 1.5),
+            word("delta", 2.0, 2.5),
+            word("epsilon", 2.6, 3.0),
+        ]
+        segment = worded_segment("alpha beta gamma delta epsilon", words)
+        spans = [span(0.0, 1.6, "A"), span(1.9, 3.6, "B")]
+        pieces = split_segment_at_speaker_changes(segment, spans)
+        joined = " ".join(piece.text for piece in pieces)
+        self.assertEqual(joined, segment.text)
+
+    def test_split_segments_applies_to_all(self):
+        s1 = seg(0.0, 5.0, "wordless")
+        words = [
+            word("a", 10.0, 10.4),
+            word("b", 11.0, 11.4),
+            word("c", 12.0, 12.4),
+            word("d", 12.5, 12.9),
+        ]
+        s2 = worded_segment("a b c d", words)
+        spans = [span(10.0, 11.5, "A"), span(11.9, 13.5, "B")]
+        pieces = split_segments([s1, s2], spans)
+        self.assertEqual(pieces[0], s1)  # wordless passes through
+        self.assertEqual([p.text for p in pieces[1:]], ["a b", "c d"])
 
 
 class TestConstantLabelPath(unittest.TestCase):

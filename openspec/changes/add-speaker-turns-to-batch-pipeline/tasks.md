@@ -124,6 +124,24 @@
 - [x] 10.2 Run the full test suite with the default dependency set (no torch) and confirm
       every test passes, per the project's stdlib `unittest` convention
 
+## 11. Word-level splitting at speaker changes (added after the 10.1 run)
+
+- [x] 11.1 Add `WordTiming` to `schemas.py` and `words` to `SttSegment`; transcribe with
+      `word_timestamps=True` in `stt.py`. Verification: a unit test asserts word timings
+      survive on returned segments and that segments without words (fakes) still work
+- [x] 11.2 Implement `split_segments` in `turns.py`: split a word-timed segment at label
+      changes, merging label groups shorter than `min_split_span_seconds` (default 0.75)
+      into their larger neighbour; never split mid-word. Verification: `tests/test_turns.py`
+      covers a two-speaker segment splitting into two turns, a flicker span not splitting,
+      and word-less segments passing through unchanged
+- [x] 11.3 Wire the split into `pipeline.py` (applied when spans exist) with
+      `turns.min_split_span_seconds` in the config. Verification: an integration test with
+      fakes asserts a straddling segment produces turns on both sides of the change
+- [x] 11.4 Re-run the batch pipeline on `Il_brumale_Carduccian_Dannunziano.mp3` with
+      `diarization.enabled: true` and compare turn count and straddle rate against
+      run `20261214_233928`. Verification: a short notes file in the change directory
+      with the comparison numbers
+
 ## Workflow follow-up
 
 - Archive the change after the project's review requirements are satisfied.

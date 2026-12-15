@@ -23,10 +23,11 @@ SR = 16000
 class FakeSegment:
     """Pretend whisper segment with slice-local start/end offsets."""
 
-    def __init__(self, text: str, start: float = 0.0, end: float | None = None):
+    def __init__(self, text: str, start: float = 0.0, end: float | None = None, words=None):
         self.text = text
         self.start = start
         self.end = start if end is None else end
+        self.words = words
 
 
 class FakeInfo:
@@ -41,7 +42,7 @@ class FakeModel:
         self.outputs_per_call = outputs_per_call
         self.calls = []  # list of (audio_array, kwargs)
 
-    def transcribe(self, audio, language=None, vad_filter=False):
+    def transcribe(self, audio, language=None, vad_filter=False, word_timestamps=False):
         self.calls.append((audio, {"language": language, "vad_filter": vad_filter}))
         index = min(len(self.calls) - 1, len(self.outputs_per_call) - 1)
         return iter([FakeSegment(t) for t in self.outputs_per_call[index]]), FakeInfo()
@@ -192,7 +193,7 @@ class TestAbsoluteOffsets(unittest.TestCase):
             def __init__(self):
                 self.calls = []
 
-            def transcribe(self, audio, language=None, vad_filter=False):
+            def transcribe(self, audio, language=None, vad_filter=False, word_timestamps=False):
                 self.calls.append(audio)
                 index = min(len(self.calls) - 1, len(outputs) - 1)
                 segments = [
@@ -231,6 +232,56 @@ class TestAbsoluteOffsets(unittest.TestCase):
         for segment in segments:
             self.assertGreaterEqual(segment.start_seconds, 0.0)
             self.assertGreater(segment.end_seconds, segment.start_seconds)
+
+
+class TestWordTimestamps(unittest.TestCase):
+    """Task 11.1: word timings survive on returned segments; word-less fakes work."""
+
+    def test_word_timings_get_absolute_offsets(self):
+        class FakeWord:
+            def __init__(self, word, start, end):
+                self.word = word
+                self.start = start
+                self.end = end
+
+        class WordModel:
+            def transcribe(self, audio, language=None, vad_filter=False, word_timestamps=False):
+                seg = FakeSegment(
+                    "ciao bello",
+                    1.0,
+                    3.0,
+                    words=[FakeWord("ciao", 1.0, 1.8), FakeWord("bello", 2.0, 3.0)],
+                )
+                return iter([seg]), FakeInfo()
+
+        audio = np.zeros(10 * SR, dtype=np.float32)
+        patches = [
+            mock.patch.object(stt_module, "WhisperModel", return_value=WordModel()),
+            mock.patch.object(stt_module, "decode_audio", return_value=audio),
+        ]
+        for p in patches:
+            p.start()
+        engine = SpeechToTextEngine(model_size="fake", device="cpu", compute_type="int8")
+        try:
+            result = engine.transcribe("fake.wav")
+        finally:
+            for p in patches:
+                p.stop()
+        segment = result.segments[0]
+        self.assertEqual([w.word for w in segment.words], ["ciao", "bello"])
+        self.assertAlmostEqual(segment.words[0].start_seconds, 1.0)
+        self.assertAlmostEqual(segment.words[1].end_seconds, 3.0)
+
+    def test_segments_without_words_still_work(self):
+        # FakeSegment.words defaults to None -> empty list on SttSegment.
+        engine, fake, patches = build_engine([["plain"]], duration_s=100, regions=[])
+        try:
+            result = engine.transcribe("fake.wav")
+        finally:
+            for p in patches:
+                p.stop()
+        self.assertEqual(result.segments[0].words, [])
+        self.assertEqual(result.segments[0].text, "plain")
 
 
 class TestShippedConfig(unittest.TestCase):

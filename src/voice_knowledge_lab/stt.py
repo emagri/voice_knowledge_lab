@@ -27,7 +27,7 @@ from faster_whisper import WhisperModel
 from faster_whisper.audio import decode_audio
 from faster_whisper.vad import VadOptions, get_speech_timestamps
 
-from .schemas import BatchSttResult, SttSegment
+from .schemas import BatchSttResult, SttSegment, WordTiming
 
 DEFAULT_SLICE_SECONDS = 180.0
 SAMPLING_RATE = 16000
@@ -128,7 +128,7 @@ class SpeechToTextEngine:
             if end <= begin:
                 continue
             slice_segments, slice_info = self.model.transcribe(
-                audio[begin:end], language=language, vad_filter=True
+                audio[begin:end], language=language, vad_filter=True, word_timestamps=True
             )
             if info is None:
                 info = slice_info
@@ -136,11 +136,20 @@ class SpeechToTextEngine:
             for segment in slice_segments:
                 text = segment.text.strip()
                 if text:
+                    words = [
+                        WordTiming(
+                            word=w.word,
+                            start_seconds=offset + float(w.start),
+                            end_seconds=offset + float(w.end),
+                        )
+                        for w in (getattr(segment, "words", None) or [])
+                    ]
                     segments.append(
                         SttSegment(
                             start_seconds=offset + float(segment.start),
                             end_seconds=offset + float(segment.end),
                             text=text,
+                            words=words,
                         )
                     )
 

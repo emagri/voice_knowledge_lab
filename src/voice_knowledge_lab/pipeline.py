@@ -42,7 +42,12 @@ from .schemas import PipelineRunOutput, PipelineStepError
 from .speakers import build_attribution, load_roster
 from .stt import DEFAULT_SLICE_SECONDS, SpeechToTextEngine
 from .summarizer import TextSummarizer
-from .turns import DEFAULT_GAP_TOLERANCE_SECONDS, iter_turns
+from .turns import (
+    DEFAULT_GAP_TOLERANCE_SECONDS,
+    DEFAULT_MIN_SPLIT_SPAN_SECONDS,
+    iter_turns,
+    split_segments,
+)
 
 DEFAULT_TIMEOUT_SECONDS = 600.0
 DEFAULT_MAX_TOKENS_CAP = 4096
@@ -150,11 +155,23 @@ def run_first_three_steps(
     )
 
     # --- Step 3: turn formation (append-only raw turns, written as produced) ---
+    # With diarization spans, a segment straddling a speaker change is split
+    # at word boundaries first (design decision 9).
+    segments_for_turns = stt_res.segments
+    if spans is not None:
+        min_split_span = float(
+            turns_cfg.get(
+                "min_split_span_seconds", DEFAULT_MIN_SPLIT_SPAN_SECONDS
+            )
+        )
+        segments_for_turns = split_segments(
+            stt_res.segments, spans, min_split_span
+        )
     raw_turns_path = run_dir / "01_raw_turns.jsonl"
     raw_turns = []
     with raw_turns_path.open("a", encoding="utf-8") as f:
         for turn in iter_turns(
-            stt_res.segments,
+            segments_for_turns,
             spans=spans,
             gap_tolerance_seconds=gap_tolerance,
         ):

@@ -22,6 +22,11 @@ the whole meeting: a report that cannot say who said what, or when.
   `diarization.enabled`.
 - **Turns always, labels optionally.** Output is pause-segmented into multiple turns even
   when diarization is off; the `speaker` field is then a constant `SPEAKER_0`.
+- **Word-level splitting at speaker changes.** A transcription segment that spans a
+  detected speaker change is split at word boundaries (whisper word timestamps) into
+  multiple turns, with a minimum-duration guard against diarizer flicker. Added after the
+  first real run showed 78% of turns straddling speaker changes (see the design's
+  decision 9).
 - **Optional participant roster.** A caller-supplied JSON may name speakers; names are
   matched to detected clusters by order of first appearance in the audio. The roster is a
   hint, never a constraint — a mismatch with the detected cluster count does not fail the
@@ -57,7 +62,8 @@ the whole meeting: a report that cannot say who said what, or when.
 ## Impact
 
 **Code**
-- `stt.py`: return whisper segments with their offsets instead of joining to a string.
+- `stt.py`: return whisper segments with their offsets (and word timings) instead of
+  joining to a string.
 - New `diarizer.py` (pyannote pass), `turns.py` (segment/span intersection and merging),
   `speaker_overrides.py` (second-pass relabeling).
 - `cleaner.py` and `transcript_chunker.py`: chunk and clean turn groups, returning turns.

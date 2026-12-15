@@ -42,6 +42,20 @@ class StepResult(BaseModel):
     metadata: dict[str, str | float | int | None] = Field(default_factory=dict)
 
 
+class WordTiming(BaseModel):
+    """A single word with absolute offsets in the source recording.
+
+    Carried on :class:`SttSegment` when the decoder runs with word timestamps
+    so turn formation can split a segment at a speaker change without ever
+    cutting mid-word. Memory-only: word timings are not persisted in the turn
+    artifacts.
+    """
+
+    word: str
+    start_seconds: float
+    end_seconds: float
+
+
 class SttSegment(BaseModel):
     """A whisper segment with absolute offsets in the source recording.
 
@@ -49,12 +63,14 @@ class SttSegment(BaseModel):
     ``stt.py`` returns segments instead of joining text into a single string, so
     downstream turn formation can place every utterance in time. Offsets are
     always measured from the beginning of the source recording, never from the
-    beginning of a transcription slice.
+    beginning of a transcription slice. ``words`` is empty when the decoder ran
+    without word timestamps.
     """
 
     start_seconds: float
     end_seconds: float
     text: str
+    words: list[WordTiming] = Field(default_factory=list)
 
 
 class BatchSttResult(BaseModel):

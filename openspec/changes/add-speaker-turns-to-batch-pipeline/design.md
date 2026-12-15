@@ -59,9 +59,46 @@ faster-whisper and wav2vec2 versions, putting the hard-won slice-normalization f
 diagnosis at risk, and it makes diarizer quality impossible to measure in isolation.
 Intersecting two independent outputs keeps the transcription path byte-identical.
 
-**Consequence:** a segment straddling a speaker change gets one label. Turn merging with a
-small gap tolerance keeps this rare; a diarizer refinement pass would cost far more than it
-returns for meeting audio.
+**Consequence:** a segment straddling a speaker change gets one label unless it is split —
+measured on real meeting audio the straddle is *not* rare (see decision 9), so word-level
+splitting was added.
+
+### 9. Speaker changes inside a segment split at word boundaries (added after the 10.1 run)
+
+The first full pipeline run on `Il_brumale_Carduccian_Dannunziano.mp3` showed **36 of 46
+turns (78%) straddling more than one diarizer label**: whisper's VAD emits 10–60 s segments,
+and majority-overlap labeling flattens a segment that covers several exchanges to its
+dominant speaker. The original "merging keeps this rare" assumption was wrong, and the
+overrides remedy cannot fix it (overrides merge labels; they cannot split a turn).
+
+Fix: transcribe with `word_timestamps=True` and split each segment into sub-segments at
+word boundaries where the diarizer's label changes, so a multi-speaker segment becomes
+multiple turns. Two guards:
+
+- **Minimum span duration** (`turns.min_split_span_seconds`, default 0.75 s): a label group
+  shorter than the threshold is merged into its larger neighbour, so diarizer flicker
+  (sub-second spurious spans — the spike showed many) does not shatter turns.
+- **Word boundaries only**: a split never lands mid-word; segment text is partitioned at
+  whitespace, so no word is cut.
+
+The load-bearing slicing, VAD and normalization logic in `stt.py` is untouched (decision 1's
+rejection of WhisperX stands); word timestamps are an additive decoder option, and segments
+without word timings pass through splitting unchanged.
+
+**Alternative considered:** splitting by proportional character allocation. Rejected — the
+same "invents alignment" objection as in decision 5; word timings are real evidence,
+proportions are not.
+
+**Consequence:** `SttSegment` carries word timings (memory-only; they are not persisted in
+the turn artifacts). Diarizer label quality still bounds turn quality: a mis-split voice
+still needs the overrides pass, and a diarizer that misses a change still produces one
+merged turn.
+
+Label selection uses majority overlap, and on equal overlap the **more specific (shorter)
+span wins**: pyannote emits nested refinement hypotheses (a long span containing a short
+span of another label — observed in the 10.1 run's spans), and a first-seen tie-break let
+the outer hypothesis swallow the inner one, flattening exactly the speaker changes the
+split exists to catch.
 
 ### 2. Turns are always produced; the speaker field is the only variable
 

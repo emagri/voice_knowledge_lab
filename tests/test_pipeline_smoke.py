@@ -47,7 +47,7 @@ class FakeInfo:
 class FakeWhisperModel:
     """Returns two timed segments for the whole (short) file."""
 
-    def transcribe(self, audio, language=None, vad_filter=False):
+    def transcribe(self, audio, language=None, vad_filter=False, word_timestamps=False):
         segments = [
             FakeSegment("hello world", 0.5, 2.0),
             # Gap > the 2.0s turn tolerance: this becomes its own turn.

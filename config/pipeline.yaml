@@ -33,6 +33,8 @@ llm:
 
 turns:
   gap_tolerance_seconds: 2.0   # consecutive segments closer than this merge into one turn
+  min_split_span_seconds: 0.75 # diarizer label groups shorter than this are treated as
+                               # flicker and do not split a segment at a speaker change
 
 # Speaker diarization (batch path only). Optional heavy dependency:
 # `uv sync --extra diarization` installs pyannote/torch; with enabled: false
