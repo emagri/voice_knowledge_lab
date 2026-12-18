@@ -7,8 +7,8 @@
 # If the gate blocks the download, the run degrades to SPEAKER_0 (does not fail).
 
 stt:
-  model_size: "/mnt/LLMs/models/faster-whisper-small"
-                            # tiny, base, small, medium, large-v3
+  model_size: "small"       # tiny, base, small, medium, large-v3, or a local
+                            # directory path (e.g. /mnt/LLMs/models/faster-whisper-small)
                             # "small" is noticeably better on Italian proper nouns & loanwords than "base"
   device: "cpu"
   compute_type: "int8"      # fast on CPU without dedicated AI accelerators

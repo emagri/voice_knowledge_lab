@@ -13,8 +13,11 @@ Two modes:
 - A local LLM server (llama.cpp / Ollama) serving a chat model, per `config/pipeline.yaml`
   (default `http://localhost:9091/v1`). Required for the cleaning and summarization stages.
 - The faster-whisper model referenced by `stt.model_size` in the config
-  (local path `/mnt/LLMs/models/faster-whisper-small`, CPU/int8).
+  (default `"small"`, CPU/int8; a local model directory path is also accepted).
 - No system `ffmpeg` needed — audio decoding goes through the `av` Python package.
+- Input audio is **not** included in this repository (`data/` is git-ignored).
+  Create `data/samples/` and drop your own recordings there, then point the CLI
+  at them as in the examples below.
 
 ## Speaker diarization: setup prerequisites (Hugging Face gate)
 

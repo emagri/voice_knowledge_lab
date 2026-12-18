@@ -1,10 +1,11 @@
 [project]
 name = "voice-knowledge-lab"
 version = "0.1.0"
-description = "Add your description here"
+description = "Local pipeline for transcribing, cleaning, and summarizing audio with faster-whisper, a local LLM, and optional speaker diarization."
+license = "GPL-3.0-only"
 readme = "README.md"
 authors = [
-    { name = "Emilio Magri", email = "emilio.magri@gmail.com" }
+    { name = "Emilio Magri" }
 ]
 requires-python = ">=3.13"
 dependencies = [
