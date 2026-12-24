@@ -5,6 +5,8 @@ transcription returns timed segments, an optional diarization pass produces
 speaker spans, segments become turns, and cleaning operates on whole turn
 groups. Artifacts of a run directory:
 
+- ``00_audio.mp3``          URL inputs only: the resolved source audio, the
+                            first artifact of the run (video-url-ingestion)
 - ``01_raw_turns.jsonl``    append-only, one turn per line, as produced
 - ``02_cleaned_turns.json`` JSON array, rewritten after each cleaning batch
 - ``03_summary.md``         unchanged summary markdown
@@ -38,6 +40,7 @@ from .diarizer import (
     run_diarization,
 )
 from .llm_client import LlamaServerClient
+from .media_resolver import is_url, resolve_media_to_mp3
 from .schemas import PipelineRunOutput, PipelineStepError
 from .speakers import build_attribution, load_roster
 from .stt import DEFAULT_SLICE_SECONDS, SpeechToTextEngine
@@ -94,6 +97,19 @@ def run_first_three_steps(
 
     runs_root = Path(cfg.get("output", {}).get("runs_dir", "data/runs"))
     run_dir = _new_run_dir(runs_root)
+
+    # --- Step 0 (URL inputs only): resolve the media URL to 00_audio.mp3,
+    # the first artifact of the run and the input for every later step.
+    # Local-file runs skip this entirely (video-url-ingestion spec).
+    input_kind = "url" if is_url(audio_path) else "file"
+    source_url = str(audio_path) if input_kind == "url" else None
+    if input_kind == "url":
+        resolved_audio = run_dir / "00_audio.mp3"
+        try:
+            resolve_media_to_mp3(source_url, resolved_audio)
+        except Exception as exc:  # noqa: BLE001 - re-raised with run context
+            raise PipelineStepError("media_resolver", run_dir=run_dir, cause=exc) from exc
+        audio_path = resolved_audio
 
     diar_cfg = cfg.get("diarization") or {}
     turns_cfg = cfg.get("turns") or {}
@@ -261,6 +277,8 @@ def run_first_three_steps(
 
     output = PipelineRunOutput(
         audio_path=str(audio_path),
+        input_kind=input_kind,
+        source_url=source_url,
         raw_turns=raw_turns,
         cleaned_turns=clean_res.turns,
         summary=sum_res.content,

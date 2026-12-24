@@ -50,6 +50,7 @@ diarization:
 
 output:
   runs_dir: "data/runs"
+  downloads_dir: "data/downloads"  # default --download-only destination (URL inputs)
 
 # Streaming pipeline: audio source settings (see src/voice_knowledge_lab/audio_source.py)
 source:

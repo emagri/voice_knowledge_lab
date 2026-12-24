@@ -1,0 +1,131 @@
+"""CLI-level tests for URL input, --download-only and --output (task 3.2/3.3).
+
+The resolver and the batch pipeline are faked; no network or models are
+touched. Config points at temporary directories.
+"""
+
+import io
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+import yaml
+
+from voice_knowledge_lab import cli
+from voice_knowledge_lab.media_resolver import MediaResolutionError, ResolvedMedia
+from voice_knowledge_lab.schemas import PipelineStepError
+
+URL = "https://example.com/watch?v=1"
+
+
+def fake_resolver(content=b"mp3-bytes", title="My Clip"):
+    def resolve(url, destination):
+        Path(destination).write_bytes(content)
+        return ResolvedMedia(path=Path(destination), title=title)
+
+    return resolve
+
+
+def failing_resolver(url, destination):
+    raise MediaResolutionError(url, OSError("network is down"))
+
+
+class CliMediaTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.runs_dir = Path(self.tmp.name) / "runs"
+        self.downloads_dir = Path(self.tmp.name) / "downloads"
+        cfg = {
+            "stt": {"model_size": "tiny", "device": "cpu", "compute_type": "int8"},
+            "llm": {
+                "default_base_url": "http://x/v1",
+                "steps": {"cleaner": {"model": "m"}, "summarizer": {"model": "m"}},
+            },
+            "output": {
+                "runs_dir": str(self.runs_dir),
+                "downloads_dir": str(self.downloads_dir),
+            },
+        }
+        self.config_path = Path(self.tmp.name) / "pipeline.yaml"
+        self.config_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+
+    def run_cli(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch("sys.argv", ["voice-knowledge-lab", "--config", str(self.config_path), *argv]):
+            with redirect_stdout(out), redirect_stderr(err):
+                try:
+                    cli.main()
+                    code = 0
+                except SystemExit as exc:
+                    code = exc.code if isinstance(exc.code, int) else 1
+        return code, out.getvalue(), err.getvalue()
+
+    def test_download_only_saves_title_named_mp3(self):
+        with mock.patch.object(cli, "resolve_media_to_mp3", fake_resolver()):
+            code, out, _ = self.run_cli(URL, "--download-only")
+        self.assertEqual(code, 0)
+        saved = self.downloads_dir / "My_Clip.mp3"
+        self.assertTrue(saved.exists())
+        self.assertEqual(saved.read_bytes(), b"mp3-bytes")
+        self.assertIn(str(saved), out)
+        # No run directory and no pipeline steps: runs_dir was never created.
+        self.assertFalse(self.runs_dir.exists())
+
+    def test_download_only_collision_gets_numeric_suffix(self):
+        self.downloads_dir.mkdir(parents=True)
+        (self.downloads_dir / "My_Clip.mp3").write_bytes(b"old")
+        with mock.patch.object(cli, "resolve_media_to_mp3", fake_resolver(content=b"new")):
+            code, _, _ = self.run_cli(URL, "--download-only")
+        self.assertEqual(code, 0)
+        self.assertEqual((self.downloads_dir / "My_Clip_1.mp3").read_bytes(), b"new")
+
+    def test_download_only_output_override(self):
+        target = Path(self.tmp.name) / "elsewhere" / "song.mp3"
+        with mock.patch.object(cli, "resolve_media_to_mp3", fake_resolver()):
+            code, out, _ = self.run_cli(URL, "--download-only", "--output", str(target))
+        self.assertEqual(code, 0)
+        self.assertTrue(target.exists())
+        self.assertIn(str(target), out)
+
+    def test_download_only_with_local_file_is_rejected(self):
+        resolver = mock.Mock()
+        with mock.patch.object(cli, "resolve_media_to_mp3", resolver):
+            code, _, err = self.run_cli("some_local_file.mp3", "--download-only")
+        self.assertEqual(code, 2)
+        self.assertIn("--download-only applies to URL inputs only", err)
+        resolver.assert_not_called()
+
+    def test_output_without_download_only_is_rejected(self):
+        code, _, err = self.run_cli(URL, "--output", "/tmp/x.mp3")
+        self.assertEqual(code, 2)
+        self.assertIn("--output requires --download-only", err)
+
+    def test_download_only_failure_exits_nonzero(self):
+        with mock.patch.object(cli, "resolve_media_to_mp3", failing_resolver):
+            code, _, err = self.run_cli(URL, "--download-only")
+        self.assertEqual(code, 1)
+        self.assertIn(URL, err)
+        self.assertIn("network is down", err)
+
+    def test_pipeline_url_failure_reports_url_and_keeps_run_dir(self):
+        error = PipelineStepError(
+            "media_resolver",
+            run_dir=self.runs_dir / "20250101_000000",
+            cause=MediaResolutionError(URL, OSError("unsupported site")),
+        )
+        error.run_dir.mkdir(parents=True)
+        with mock.patch.object(cli, "run_first_three_steps", side_effect=error):
+            code, _, err = self.run_cli(URL)
+        self.assertEqual(code, 1)
+        self.assertIn("media_resolver", err)
+        self.assertIn(URL, err)
+        self.assertIn("unsupported site", err)
+        self.assertIn(str(error.run_dir), err)
+        self.assertTrue(error.run_dir.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -4,7 +4,7 @@ Pipeline for transcribing, cleaning, and summarizing audio with local models.
 
 Two modes:
 
-- **Batch**: run the full STT → Clean → Summarize pipeline on a recorded file.
+- **Batch**: run the full STT → Clean → Summarize pipeline on a recorded file or a media URL (e.g. YouTube).
 - **Streaming**: ingest a live audio stream (or real-time file replay), producing a raw transcript in near-real time while transcription-free cleaning catches up afterwards.
 
 ## Prerequisites
@@ -90,18 +90,34 @@ length — minutes for a typical meeting, tolerable for batch use.
 # Batch mode: STT → Clean → Summarize on a file
 uv run voice-knowledge-lab data/samples/Patrimoniale.mp3 --config config/pipeline.yaml
 
+# Batch mode on a remote media URL: the audio is fetched and converted to a
+# 16 kHz mono MP3 first (00_audio.mp3), then the pipeline runs as usual
+uv run voice-knowledge-lab "https://www.youtube.com/watch?v=..." --config config/pipeline.yaml
+
+# Download-only: save just the MP3 (data/downloads/<title>.mp3), no pipeline
+uv run voice-knowledge-lab "https://www.youtube.com/watch?v=..." --download-only
+
 # Streaming mode: live ingestion with real-time file replay as the source
 uv run voice-knowledge-lab --stream --config config/pipeline.yaml
 ```
+
+URL inputs are resolved by yt-dlp, which fetches the platform's native audio
+stream, and PyAV re-encodes it to a 16 kHz mono MP3 via the bundled
+`libmp3lame` encoder — **no system `ffmpeg` needed** (design decision 2). The
+resolved `00_audio.mp3` is the first artifact of the run and the input for
+every later step; local-file runs are untouched. If a platform changes and a
+URL stops resolving, upgrade yt-dlp: `uv lock --upgrade-package yt-dlp && uv sync`.
 
 Options:
 
 | Option | Description |
 |---|---|
-| `audio` | Input audio file (`.wav`, `.mp3`, `.m4a`); required unless `--stream` |
+| `audio` | Input audio file (`.wav`, `.mp3`, `.m4a`) or an `http(s)` media URL; required unless `--stream` |
 | `--config` | Path to YAML config (default `config/pipeline.yaml`) |
 | `--language` | Optional language code (e.g. `en`, `it`) |
 | `--roster` | Optional JSON roster naming the participants (see below) |
+| `--download-only` | Resolve a URL input to a local MP3 and stop (no run directory, no pipeline); URL inputs only |
+| `--output PATH` | Destination MP3 path for `--download-only` (default: `output.downloads_dir` from the config, `data/downloads`, filename derived from the media title) |
 | `--stream` | Run the streaming pipeline (uses the `source`, `chunking`, `pipeline` config sections) |
 | `--correct-run` | Apply speaker corrections to an existing run directory (no model calls) |
 | `--merge OLD=CANONICAL` | A speaker correction for `--correct-run`; repeatable |
@@ -117,6 +133,7 @@ Each run writes to a timestamped directory under `data/runs/`:
 
   | File | Format | When written |
   |---|---|---|
+  | `00_audio.mp3` | 16 kHz mono MP3 of the source audio | URL inputs only, before any pipeline step; local-file runs have no such artifact |
   | `01_raw_turns.jsonl` | JSONL, one turn per line (`{index, start_seconds, end_seconds, speaker, text}`) | append-only, turn by turn as produced |
   | `02_cleaned_turns.json` | JSON array of the same turn objects | rewritten after each cleaning batch |
   | `03_summary.md` | Markdown | when summarization completes |

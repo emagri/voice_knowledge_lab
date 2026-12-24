@@ -145,6 +145,11 @@ class SpeakerAttribution(BaseModel):
 
 class PipelineRunOutput(BaseModel):
     audio_path: str
+    # Input provenance (change video-url-ingestion): "url" when the batch
+    # input was a remote media URL resolved to 00_audio.mp3 first, "file"
+    # for a local path (no resolution step, audio_path is the input as given).
+    input_kind: str = "file"
+    source_url: str | None = None
     raw_turns: list[Turn] = Field(default_factory=list)
     cleaned_turns: list[Turn] = Field(default_factory=list)
     summary: str

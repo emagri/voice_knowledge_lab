@@ -1,7 +1,11 @@
 import argparse
+import shutil
 import sys
+import tempfile
+from pathlib import Path
 
-from .pipeline import run_first_three_steps
+from .media_resolver import default_download_path, is_url, resolve_media_to_mp3
+from .pipeline import load_config, run_first_three_steps
 from .schemas import PipelineStepError
 from .speaker_overrides import CorrectionError, apply_corrections
 from .streaming_pipeline import run_streaming_pipeline
@@ -13,7 +17,10 @@ def main() -> None:
         "audio",
         nargs="?",
         default=None,
-        help="Path to input audio file (.wav, .mp3, .m4a); required unless --stream",
+        help=(
+            "Path to input audio file (.wav, .mp3, .m4a) or an http(s) media "
+            "URL (resolved to a local MP3 first); required unless --stream"
+        ),
     )
     parser.add_argument("--config", default="config/pipeline.yaml", help="Path to YAML config")
     parser.add_argument("--language", default=None, help="Optional language code (e.g., en, it)")
@@ -25,6 +32,24 @@ def main() -> None:
             "'names' list, or a bare list). Names are matched to detected "
             "speakers in order of first appearance; a mismatch never fails "
             "the run. Ignored when diarization is disabled."
+        ),
+    )
+    parser.add_argument(
+        "--download-only",
+        action="store_true",
+        help=(
+            "Resolve a URL input to a local MP3 and stop: no run directory, "
+            "no pipeline steps. URL inputs only"
+        ),
+    )
+    parser.add_argument(
+        "--output",
+        default=None,
+        metavar="PATH",
+        help=(
+            "Destination MP3 path for --download-only (default: "
+            "output.downloads_dir from the config, 'data/downloads', named "
+            "after the media title)"
         ),
     )
     parser.add_argument(
@@ -94,6 +119,35 @@ def main() -> None:
         )
         return
 
+    if args.output is not None and not args.download_only:
+        parser.error("--output requires --download-only")
+
+    if args.download_only:
+        if not args.audio:
+            parser.error("--download-only requires a URL input")
+        if not is_url(args.audio):
+            parser.error(
+                f"--download-only applies to URL inputs only; {args.audio!r} is a local file"
+            )
+        downloads_dir = Path(
+            load_config(args.config).get("output", {}).get("downloads_dir", "data/downloads")
+        )
+        try:
+            with tempfile.TemporaryDirectory(prefix="vkl_dl_") as tmp:
+                resolved = resolve_media_to_mp3(args.audio, Path(tmp) / "download.mp3")
+                if args.output is not None:
+                    destination = Path(args.output)
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                else:
+                    destination = default_download_path(downloads_dir, resolved.title)
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(resolved.path), str(destination))
+        except Exception as exc:  # noqa: BLE001 - CLI boundary
+            print(f"ERROR: could not download {args.audio}: {exc}", file=sys.stderr)
+            raise SystemExit(1)
+        print(f"Saved MP3 to: {destination}")
+        return
+
     if not args.audio:
         parser.error(
             "the following arguments are required: audio (or use --stream / --correct-run)"
@@ -113,6 +167,9 @@ def main() -> None:
         print(f"ERROR: pipeline failed at {where}: {exc.cause}", file=sys.stderr)
         if exc.run_dir is not None:
             print(f"Partial artifacts (if any): {exc.run_dir}", file=sys.stderr)
+        if getattr(exc.cause, "url", None):
+            # Media resolution failure: name the offending URL explicitly.
+            print(f"Failed URL: {exc.cause.url}", file=sys.stderr)
         raise SystemExit(1)
     print(f"Saved artifacts to: {run_dir}")
     print(f"Timings (s): {result.timings_seconds}")

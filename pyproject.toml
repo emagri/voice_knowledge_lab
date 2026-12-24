@@ -14,6 +14,7 @@ dependencies = [
     "httpx>=0.29.0",
     "pydantic>=2.14.4",
     "pyyaml>=6.0.4",
+    "yt-dlp>=2025.1.15",
 ]
 
 [project.optional-dependencies]
