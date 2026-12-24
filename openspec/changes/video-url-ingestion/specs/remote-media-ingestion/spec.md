@@ -1,0 +1,72 @@
+# Spec Delta
+
+## Purpose
+
+Lets the batch pipeline take a remote media URL (video, e.g. YouTube, or a
+streamed audio URL) as input, resolving it to a local MP3 audio file before
+transcription — or, in download-only mode, saving just that MP3 locally — so
+videos do not need manual download and conversion first.
+
+## ADDED Requirements
+
+### Requirement: Remote media URL accepted as batch input
+The batch CLI SHALL accept an `http(s)` URL as the audio input argument, in
+addition to a local file path. A local file path SHALL behave exactly as
+before; a URL SHALL be resolved to a local audio file before any pipeline
+step runs.
+
+#### Scenario: URL input is resolved before the pipeline
+- **WHEN** the batch CLI is invoked with an `http(s)` URL as input
+- **THEN** the system resolves the URL to a local MP3 audio file and runs the pipeline on that file
+
+#### Scenario: Local file input is unchanged
+- **WHEN** the batch CLI is invoked with a local audio file path
+- **THEN** the pipeline runs on that file with no resolution step and no audio conversion
+
+### Requirement: Audio extraction without system ffmpeg
+For a URL input, the system SHALL extract only the audio stream of the remote
+media and produce a 16 kHz mono MP3 file, without requiring a system ffmpeg
+installation or any other external media tool.
+
+#### Scenario: Video URL yields an audio-only MP3
+- **WHEN** a video URL whose media streams are split (separate video and
+  audio streams) is resolved
+- **THEN** the system produces a single MP3 containing only the audio, at 16 kHz mono
+
+### Requirement: Resolution failure is reported, not silent
+If a URL cannot be resolved (unsupported site, network failure, no audio
+stream available), the system SHALL report the failure with the offending URL
+and exit non-zero, leaving any already-written run artifacts on disk.
+
+#### Scenario: Unsupported or unreachable URL
+- **WHEN** a URL input cannot be resolved to audio
+- **THEN** the system reports which URL failed and why, exits non-zero, and preserves the run directory containing any earlier artifacts
+
+### Requirement: Download-only mode saves a local MP3 without running the pipeline
+The CLI SHALL support a `--download-only` flag that resolves a URL input to a
+local MP3 file and stops, without creating a run directory or running any
+pipeline step. By default the MP3 is written to a configurable downloads
+directory, named after the media title; an `--output PATH` argument SHALL
+override the destination path. The flag SHALL apply to URL inputs only; using
+it with a local file path SHALL be rejected with a clear error.
+
+#### Scenario: Download-only saves the MP3 and stops
+- **WHEN** the CLI is invoked with a URL and `--download-only`
+- **THEN** a local MP3 of the media audio is saved and no transcription, cleaning, or summarization runs and no run directory is created
+
+#### Scenario: Output path override
+- **WHEN** `--download-only` is combined with `--output PATH`
+- **THEN** the MP3 is saved at that path
+
+#### Scenario: Download-only with a local file is rejected
+- **WHEN** `--download-only` is combined with a local file path input
+- **THEN** the CLI reports the invalid combination and exits non-zero without resolving or converting anything
+
+### Requirement: Resolved audio is the pipeline input
+The rest of the batch pipeline (transcription, diarization, turn building,
+cleaning, summarization) SHALL run on the resolved MP3 file with no
+URL-specific behavior.
+
+#### Scenario: Downstream stages consume the resolved file
+- **WHEN** a URL input has been resolved to a local MP3
+- **THEN** all subsequent steps read the resolved MP3 and produce the same artifacts they would for an equivalent local file
