@@ -27,19 +27,47 @@ header {
 h1 { font-size: 1.1rem; margin: 0; }
 h2 { font-size: 1rem; margin: 0 0 0.5rem; }
 
-main {
-  display: grid;
-  gap: 1.25rem;
-  padding: 1.25rem;
+#tabs {
+  display: flex;
+  gap: 0.25rem;
+  padding: 0.5rem 1.25rem 0;
   max-width: 1100px;
   margin: 0 auto;
 }
 
-section {
+.tab {
+  background: none;
+  color: var(--muted);
+  border: 1px solid transparent;
+  border-bottom: 0;
+  border-radius: 6px 6px 0 0;
+  padding: 0.5rem 1rem;
+  font-weight: 400;
+  cursor: pointer;
+}
+
+.tab:hover { color: var(--text); }
+
+.tab.active {
+  color: var(--text);
   background: var(--panel);
-  border-radius: 8px;
+  border-color: #2a2e35;
+}
+
+main {
+  padding: 0 1.25rem 1.25rem;
+  max-width: 1100px;
+  margin: 0 auto;
+}
+
+.tab-panel {
+  display: none;
+  background: var(--panel);
+  border-radius: 0 8px 8px 8px;
   padding: 1rem;
 }
+
+.tab-panel.active { display: block; }
 
 form { display: grid; gap: 0.5rem; max-width: 480px; }
 label { display: grid; gap: 0.2rem; font-size: 0.85rem; color: var(--muted); }
@@ -90,7 +118,7 @@ button {
 
 #inspector-panels {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: 1fr;
   gap: 1rem;
 }
 

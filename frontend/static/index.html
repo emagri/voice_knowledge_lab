@@ -12,8 +12,14 @@
     <span id="health"></span>
   </header>
 
+  <nav id="tabs">
+    <button type="button" class="tab active" data-tab="launch">Launch a run</button>
+    <button type="button" class="tab" data-tab="runs">Completed runs</button>
+    <button type="button" class="tab" data-tab="inspect">Inspecting</button>
+  </nav>
+
   <main>
-    <section id="launch-section">
+    <section id="tab-launch" class="tab-panel active">
       <h2>Launch a run</h2>
       <form id="launch-form">
         <label>Input (file path or media URL)
@@ -26,38 +32,40 @@
           <input type="text" id="launch-roster" placeholder='{"names": ["Alice", "Bob"]}'>
         </label>
         <label class="inline"><input type="checkbox" id="launch-stream"> Streaming mode</label>
-        <button type="submit">Run</button>
+        <button type="submit" class="primary">Run</button>
       </form>
       <div id="launch-error" class="error" hidden></div>
+      <div id="status-section" hidden>
+        <h2>Run status</h2>
+        <pre id="status-output"></pre>
+      </div>
     </section>
 
-    <section id="status-section" hidden>
-      <h2>Run status</h2>
-      <pre id="status-output"></pre>
-    </section>
-
-    <section id="runs-section">
-      <h2>Runs</h2>
+    <section id="tab-runs" class="tab-panel">
+      <h2>Completed runs</h2>
       <ul id="runs-list"></ul>
     </section>
 
-    <section id="inspector-section" hidden>
-      <h2>Inspecting <span id="inspector-run-id"></span>
-        <a id="source-link" href="#" target="_blank" rel="noopener" hidden>open source</a>
-        <span id="turns-source-label" class="muted"></span>
-      </h2>
-      <div id="inspector-panels">
-        <div id="media-panel">
-          <audio id="media-player" controls></audio>
+    <section id="tab-inspect" class="tab-panel">
+      <div id="inspector-empty" class="muted">Select a run from the Completed runs tab.</div>
+      <div id="inspector-content" hidden>
+        <h2>Inspecting <span id="inspector-run-id"></span>
+          <a id="source-link" href="#" target="_blank" rel="noopener" hidden>open source</a>
+          <span id="turns-source-label" class="muted"></span>
+        </h2>
+        <div id="inspector-panels">
+          <div id="media-panel">
+            <audio id="media-player" controls></audio>
+          </div>
+          <div id="transcript-panel"></div>
         </div>
-        <div id="transcript-panel"></div>
-      </div>
-      <div id="merge-controls">
-        <select id="merge-from"></select>
-        <span>&rarr;</span>
-        <select id="merge-to"></select>
-        <button id="merge-button" type="button">Merge speakers</button>
-        <div id="merge-error" class="error" hidden></div>
+        <div id="merge-controls">
+          <select id="merge-from"></select>
+          <span>&rarr;</span>
+          <select id="merge-to"></select>
+          <button type="button" class="primary" id="merge-button">Merge speakers</button>
+          <div id="merge-error" class="error" hidden></div>
+        </div>
       </div>
     </section>
   </main>

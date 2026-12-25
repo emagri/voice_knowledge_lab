@@ -53,3 +53,18 @@
   starting the server, the localhost/single-run constraints, and the
   `uv sync` extra-stripping caveat; verify the documented commands run as
   written
+
+## 7. Inspection UX refinements (post-review feedback)
+
+- [x] 7.1 Stack the inspector panels vertically (audio player above, full-width
+  transcript below); verify the layout renders as a single column
+- [x] 7.2 Pause transcript auto-scroll while the user scrolls manually,
+  resuming on a turn click or after idle; verify via headless-browser check
+  that manual scrolling is not fought by the highlight auto-scroll
+
+## 8. Tabbed navigation
+
+- [x] 8.1 Restructure the UI into tabs ("Launch a run", "Completed runs",
+  "Inspecting <run>") with an extensible tab bar; opening a run switches to
+  the inspect tab; verify via headless-browser check that tabs switch and the
+  inspector opens in its tab

@@ -34,6 +34,23 @@ async function checkHealth() {
 }
 
 // ---------------------------------------------------------------------------
+// Tabs
+// ---------------------------------------------------------------------------
+
+function showTab(name) {
+  document.querySelectorAll(".tab").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.tab === name);
+  });
+  document.querySelectorAll(".tab-panel").forEach((panel) => {
+    panel.classList.toggle("active", panel.id === `tab-${name}`);
+  });
+}
+
+document.querySelectorAll(".tab").forEach((btn) => {
+  btn.addEventListener("click", () => showTab(btn.dataset.tab));
+});
+
+// ---------------------------------------------------------------------------
 // Launch + status
 // ---------------------------------------------------------------------------
 
@@ -122,7 +139,13 @@ async function loadRuns() {
 let turns = [];
 
 async function openInspector(runId) {
-  $("inspector-section").hidden = false;
+  showTab("inspect");
+  $("inspector-empty").hidden = true;
+  $("inspector-content").hidden = false;
+  const tabLabel = [...document.querySelectorAll(".tab")].find(
+    (btn) => btn.dataset.tab === "inspect"
+  );
+  tabLabel.textContent = `Inspecting ${runId}`;
   $("inspector-run-id").textContent = runId;
   $("merge-error").hidden = true;
   const sourceUrl = sessionSourceUrls.get(runId);
@@ -158,6 +181,7 @@ function renderTranscript() {
     div.appendChild(meta);
     div.appendChild(text);
     div.addEventListener("click", () => {
+      followPausedUntil = 0; // an explicit click resumes auto-follow
       const player = $("media-player");
       player.currentTime = turn.start_seconds;
       player.play();
@@ -165,6 +189,35 @@ function renderTranscript() {
     panel.appendChild(div);
     activeTurnEls.push(div);
   });
+}
+
+// Auto-follow pauses while the user scrolls the transcript manually, so the
+// highlight never fights the scrollbar. It resumes on a turn click or after
+// a short idle period.
+const FOLLOW_RESUME_MS = 4000;
+let followPausedUntil = 0;
+let selfScroll = false;
+
+function pauseFollow() {
+  followPausedUntil = Date.now() + FOLLOW_RESUME_MS;
+}
+
+$("transcript-panel").addEventListener("wheel", pauseFollow, { passive: true });
+$("transcript-panel").addEventListener("touchmove", pauseFollow, { passive: true });
+$("transcript-panel").addEventListener(
+  "scroll",
+  () => {
+    if (!selfScroll) pauseFollow();
+  },
+  { passive: true }
+);
+
+function scrollToTurn(el) {
+  selfScroll = true;
+  el.scrollIntoView({ block: "nearest" });
+  setTimeout(() => {
+    selfScroll = false;
+  }, 100);
 }
 
 $("media-player").addEventListener("timeupdate", () => {
@@ -177,7 +230,7 @@ $("media-player").addEventListener("timeupdate", () => {
     }
   }
   activeTurnEls.forEach((el, i) => el.classList.toggle("active", i === active));
-  if (active >= 0) activeTurnEls[active].scrollIntoView({ block: "nearest" });
+  if (active >= 0 && Date.now() > followPausedUntil) scrollToTurn(activeTurnEls[active]);
 });
 
 // ---------------------------------------------------------------------------

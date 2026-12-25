@@ -61,11 +61,12 @@ when the run completes or fails.
 
 ### Requirement: Run inspection with synchronized panels
 For an existing run, the frontend SHALL render a media panel (an audio player;
-the backend persists only audio for every run) and a transcript panel listing
-turns with speaker and timestamps, synchronized in both directions: clicking a
-transcript turn seeks the media to its start time, and as media playback
-advances the corresponding turn is highlighted. When the launching session
-knows the original source URL, the frontend SHALL offer a link to it.
+the backend persists only audio for every run) stacked above a full-width
+transcript panel listing turns with speaker and timestamps, synchronized in
+both directions: clicking a transcript turn seeks the media to its start time,
+and as media playback advances the corresponding turn is highlighted. When the
+launching session knows the original source URL, the frontend SHALL offer a
+link to it.
 
 #### Scenario: Jump from transcript to media
 - **WHEN** the user clicks a transcript turn
@@ -74,7 +75,10 @@ knows the original source URL, the frontend SHALL offer a link to it.
 
 #### Scenario: Highlight follows playback
 - **WHEN** media playback reaches a turn's time range
-- **THEN** the transcript panel highlights that turn and scrolls it into view
+- **THEN** the transcript panel highlights that turn and scrolls it into view,
+  unless the user is scrolling the transcript manually, in which case
+  auto-scrolling pauses and resumes on a turn click or after a short idle
+  period
 
 #### Scenario: Source link for URL-launched runs
 - **WHEN** the user launched the run from a media URL in the same frontend
