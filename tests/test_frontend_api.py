@@ -1,0 +1,221 @@
+"""Tests for the local web frontend server (frontend/server.py).
+
+Conventions match the rest of the suite: stdlib unittest, fakes where the
+real CLI or models would be slow. Skipped when the optional ``frontend``
+extra (fastapi/uvicorn) is not installed.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(PROJECT_ROOT / "frontend"))
+
+try:
+    import fastapi  # noqa: F401
+    from fastapi.testclient import TestClient
+
+    import server
+
+    FASTAPI_AVAILABLE = True
+except ImportError:  # pragma: no cover - depends on the optional extra
+    FASTAPI_AVAILABLE = False
+
+STUB_OK = """\
+import json, pathlib, sys, time
+runs = pathlib.Path(sys.argv[1])
+time.sleep(0.2)
+print("Saved artifacts to:", runs / "stub_run")
+rd = runs / "stub_run"
+rd.mkdir(exist_ok=True)
+(rd / "run_summary.json").write_text(json.dumps({"stub": True}))
+"""
+
+STUB_FAIL = """\
+import sys
+print("boom", file=sys.stderr)
+sys.exit(3)
+"""
+
+
+def wait_status(client, predicate, timeout=5.0):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        body = client.get("/api/status").json()
+        if predicate(body):
+            return body
+        time.sleep(0.05)
+    raise AssertionError(f"status never satisfied: {client.get('/api/status').json()}")
+
+
+@unittest.skipUnless(FASTAPI_AVAILABLE, "frontend extra not installed")
+class BrowsingApiTest(unittest.TestCase):
+    def setUp(self):
+        self.client = TestClient(server.app)
+        self._tmp = tempfile.TemporaryDirectory()
+        self.runs_root = Path(self._tmp.name) / "runs"
+        self.runs_root.mkdir()
+        # Re-mount static media at the patched root, ahead of the catch-all.
+        from starlette.routing import Mount
+        from starlette.staticfiles import StaticFiles
+
+        routes = server.app.router.routes
+        routes[:] = [r for r in routes if getattr(r, "name", None) != "media"]
+        routes.insert(
+            next(
+                (i for i, r in enumerate(routes) if getattr(r, "name", None) == "static"),
+                len(routes),
+            ),
+            Mount("/media", StaticFiles(directory=self.runs_root), name="media"),
+        )
+        self._patch = mock.patch.object(server, "RUNS_DIR", self.runs_root)
+        self._patch.start()
+        self.addCleanup(self._patch.stop)
+        self.addCleanup(self._tmp.cleanup)
+
+        self.run_id = "20990101_000000_test"
+        self.run_dir = self.runs_root / self.run_id
+        self.run_dir.mkdir()
+        self.audio_bytes = b"ID3" + bytes(range(256)) * 4
+        (self.run_dir / "00_audio.mp3").write_bytes(self.audio_bytes)
+        (self.run_dir / "run_summary.json").write_text(json.dumps({"audio_path": str(self.run_dir)}))
+
+    def test_list_runs_includes_fixture_with_flags(self):
+        body = self.client.get("/api/runs").json()
+        entry = next(r for r in body["runs"] if r["id"] == self.run_id)
+        self.assertTrue(entry["has_summary"])
+        self.assertTrue(entry["has_audio"])
+
+    def test_turns_prefers_cleaned(self):
+        (self.run_dir / "02_cleaned_turns.json").write_text(
+            json.dumps([{"index": 0, "speaker": "A", "text": "hi"}])
+        )
+        body = self.client.get(f"/api/runs/{self.run_id}/turns").json()
+        self.assertEqual(body["source"], "cleaned")
+        self.assertEqual(body["turns"][0]["speaker"], "A")
+
+    def test_turns_fall_back_to_raw(self):
+        (self.run_dir / "01_raw_turns.jsonl").write_text(
+            json.dumps({"index": 0, "speaker": "SPEAKER_0", "text": "raw"}) + "\n"
+        )
+        body = self.client.get(f"/api/runs/{self.run_id}/turns").json()
+        self.assertEqual(body["source"], "raw")
+        self.assertEqual(body["turns"][0]["text"], "raw")
+
+    def test_turns_missing_returns_404(self):
+        self.assertEqual(self.client.get(f"/api/runs/{self.run_id}/turns").status_code, 404)
+
+    def test_unknown_run_returns_404(self):
+        self.assertEqual(self.client.get("/api/runs/nope/turns").status_code, 404)
+
+    def test_media_range_request(self):
+        url = f"/media/{self.run_id}/00_audio.mp3"
+        self.assertEqual(self.client.get(url).status_code, 200)
+        part = self.client.get(url, headers={"Range": "bytes=3-10"})
+        self.assertEqual(part.status_code, 206)
+        self.assertEqual(part.content, self.audio_bytes[3:11])
+
+
+@unittest.skipUnless(FASTAPI_AVAILABLE, "frontend extra not installed")
+class LaunchStatusTest(unittest.TestCase):
+    def setUp(self):
+        self.client = TestClient(server.app)
+        self._tmp = tempfile.TemporaryDirectory()
+        self.runs_root = Path(self._tmp.name) / "runs"
+        self.runs_root.mkdir()
+        self._patches = [
+            mock.patch.object(server, "RUNS_DIR", self.runs_root),
+        ]
+        ok = Path(self._tmp.name) / "stub_ok.py"
+        ok.write_text(STUB_OK)
+        fail = Path(self._tmp.name) / "stub_fail.py"
+        fail.write_text(STUB_FAIL)
+        self._patches.append(
+            mock.patch.object(server, "CLI_ENTRY", [sys.executable, str(ok), str(self.runs_root)])
+        )
+        self.fail_entry = [sys.executable, str(fail)]
+        for patch in self._patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.addCleanup(self._tmp.cleanup)
+
+    def test_launch_completes_and_discovers_run(self):
+        resp = self.client.post("/api/runs", json={"input": "x.wav"})
+        self.assertEqual(resp.status_code, 202)
+        body = wait_status(
+            self.client, lambda b: not b["active"] and b["exit_code"] is not None
+        )
+        self.assertEqual(body["exit_code"], 0)
+        self.assertEqual(body["run_dir"], "stub_run")
+        self.assertTrue(body["summary_present"])
+        self.assertTrue(any("Saved artifacts" in line for line in body["output"]))
+
+    def test_concurrent_launch_rejected(self):
+        self.client.post("/api/runs", json={"input": "x.wav"})
+        resp = self.client.post("/api/runs", json={"input": "y.wav"})
+        self.assertEqual(resp.status_code, 409)
+        wait_status(self.client, lambda b: not b["active"])
+
+    def test_failed_run_reported(self):
+        with mock.patch.object(server, "CLI_ENTRY", self.fail_entry):
+            self.client.post("/api/runs", json={"input": "x.wav"})
+            body = wait_status(
+                self.client, lambda b: not b["active"] and b["exit_code"] is not None
+            )
+        self.assertEqual(body["exit_code"], 3)
+        self.assertFalse(body["summary_present"])
+
+
+@unittest.skipUnless(FASTAPI_AVAILABLE, "frontend extra not installed")
+class CorrectApiTest(unittest.TestCase):
+    def setUp(self):
+        self.client = TestClient(server.app)
+        self._tmp = tempfile.TemporaryDirectory()
+        self.runs_root = Path(self._tmp.name) / "runs"
+        self.runs_root.mkdir()
+        patch = mock.patch.object(server, "RUNS_DIR", self.runs_root)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.addCleanup(self._tmp.cleanup)
+
+        self.run_id = "20990101_000001_correct"
+        self.run_dir = self.runs_root / self.run_id
+        self.run_dir.mkdir()
+        raw = [
+            {"index": 0, "start_seconds": 0.0, "end_seconds": 1.0,
+             "speaker": "SPEAKER_0", "text": "one"},
+            {"index": 1, "start_seconds": 1.0, "end_seconds": 2.0,
+             "speaker": "SPEAKER_1", "text": "two"},
+        ]
+        (self.run_dir / "01_raw_turns.jsonl").write_text(
+            "\n".join(json.dumps(t) for t in raw) + "\n"
+        )
+        (self.run_dir / "02_cleaned_turns.json").write_text(json.dumps(raw))
+
+    def test_correct_run_merges_speakers(self):
+        resp = self.client.post(
+            f"/api/runs/{self.run_id}/correct", json={"merges": ["SPEAKER_0=SPEAKER_1"]}
+        )
+        self.assertEqual(resp.status_code, 200)
+        overrides = json.loads((self.run_dir / "speaker_overrides.json").read_text())
+        self.assertEqual(overrides, {"SPEAKER_0": "SPEAKER_1"})
+        cleaned = json.loads((self.run_dir / "02_cleaned_turns.json").read_text())
+        self.assertEqual({t["speaker"] for t in cleaned}, {"SPEAKER_1"})
+
+    def test_correct_run_invalid_merge_returns_error(self):
+        resp = self.client.post(
+            f"/api/runs/{self.run_id}/correct", json={"merges": ["SPEAKER_1=SPEAKER_1"]}
+        )
+        self.assertEqual(resp.status_code, 422)
+        self.assertFalse((self.run_dir / "speaker_overrides.json").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

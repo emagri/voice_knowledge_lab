@@ -19,9 +19,11 @@ visible, which a terminal cannot render.
   2. **Follow**: stream CLI stdout and run-directory signals as status
      messages while a run is in progress.
   3. **Inspect**: browse existing runs in `data/runs/` with two synchronized
-     panels — a media panel (video renderer for URL sources, audio player
-     otherwise) and a transcript panel; clicking a position in either panel
-     seeks/highlights the corresponding position in the other.
+     panels — an audio player and a transcript panel; clicking a position in
+     either panel seeks/highlights the corresponding position in the other.
+     (The backend persists only audio for every run, including URL sources;
+     for runs launched from a URL in the same session, the UI offers a link
+     to the original source.)
 - Post-hoc management is limited to speaker corrections, performed through the
   existing `--correct-run --merge` CLI flags (the frontend never writes run
   artifacts itself).

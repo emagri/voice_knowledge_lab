@@ -24,6 +24,12 @@ dependencies = [
 diarization = [
     "pyannote.audio>=3.1",
 ]
+# Local web frontend (frontend/server.py). Optional: the backend package
+# never imports it; run the server with `uv run --extra frontend ...`.
+frontend = [
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+]
 
 [project.scripts]
 voice-knowledge-lab = "voice_knowledge_lab.cli:main"

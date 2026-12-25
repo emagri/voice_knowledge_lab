@@ -214,6 +214,39 @@ Thinking stays disabled by default because reasoning tokens are generated before
 visible answer: at local generation speeds (~10 tokens/sec) they would multiply cleaning
 latency several-fold with no benefit for punctuation/typo fixing.
 
+## Web frontend
+
+A local web UI (`frontend/`) launches runs, follows their progress, and
+inspects outputs with synchronized audio/transcript panels (click a transcript
+turn to seek the media; playback highlights the active turn). It couples to
+the CLI only through subprocess invocation and the run-directory artifacts —
+the CLI remains fully usable on its own.
+
+Setup and run:
+
+```bash
+uv sync --extra frontend
+uv run --extra frontend python frontend/server.py
+# then open http://127.0.0.1:8321
+```
+
+Constraints (by design):
+
+- **Localhost only, single user, no auth.** The server binds to 127.0.0.1.
+- **One run at a time**: launching while a run is active is rejected (HTTP 409).
+- The media panel is always an audio player: the backend persists only audio
+  (`00_audio.mp3`) for every run, including URL sources. Runs launched from a
+  URL in the same frontend session get an "open source" link; the URL is kept
+  client-side only and is not written into the run artifacts.
+- Post-hoc management is speaker correction only, applied through the CLI's
+  `--correct-run --merge` flags (see "Correcting speaker attribution after a
+  run").
+
+**Warning — re-syncs remove the extra.** Like the diarization extra, a later
+bare `uv sync` silently uninstalls `fastapi`/`uvicorn`. Start the server with
+`uv run --extra frontend ...` (guarantees the packages at run time), and the
+frontend unit tests skip themselves when the extra is absent.
+
 ## Tests
 
 No pytest — tests are stdlib `unittest`. Run each module:

@@ -1,0 +1,243 @@
+"""Local web frontend for voice-knowledge-lab.
+
+Standalone FastAPI server. Couples to the CLI only through subprocess
+invocation and the run-directory artifacts (see the frontend-app spec);
+never imports the backend package.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import threading
+import time
+from collections import deque
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+RUNS_DIR = PROJECT_ROOT / "data" / "runs"
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+CLI_ENTRY = [sys.executable, "-m", "voice_knowledge_lab.cli"]
+
+app = FastAPI(title="voice-knowledge-lab frontend")
+
+
+# --------------------------------------------------------------------------
+# Run state (single active run at a time)
+# --------------------------------------------------------------------------
+
+
+@dataclass
+class LaunchState:
+    process: subprocess.Popen[str] | None = None
+    output: deque[str] = field(default_factory=lambda: deque(maxlen=200))
+    run_dirs_snapshot: set[str] = field(default_factory=set)
+    discovered_run: str | None = None
+    started_at: float = 0.0
+    finished_at: float | None = None
+    exit_code: int | None = None
+    source_url: str | None = None
+
+
+_state = LaunchState()
+_lock = threading.Lock()
+
+
+def _run_dirs() -> set[str]:
+    if not RUNS_DIR.is_dir():
+        return set()
+    return {p.name for p in RUNS_DIR.iterdir() if p.is_dir()}
+
+
+def _reader_loop(proc: subprocess.Popen[str]) -> None:
+    assert proc.stdout is not None
+    for line in proc.stdout:
+        with _lock:
+            _state.output.append(line.rstrip("\n"))
+    proc.stdout.close()
+    code = proc.wait()
+    with _lock:
+        _state.exit_code = code
+        _state.finished_at = time.time()
+
+
+def _discover_run_dir() -> None:
+    """Attribute a newly appeared run directory to the active launch."""
+    if _state.discovered_run is not None or _state.process is None:
+        return
+    new_dirs = _run_dirs() - _state.run_dirs_snapshot
+    if len(new_dirs) == 1:
+        _state.discovered_run = new_dirs.pop()
+    elif len(new_dirs) > 1:
+        # Ambiguous: pick the most recently created.
+        _state.discovered_run = max(
+            new_dirs, key=lambda name: (RUNS_DIR / name).stat().st_mtime
+        )
+
+
+# --------------------------------------------------------------------------
+# API
+# --------------------------------------------------------------------------
+
+
+@app.get("/api/health")
+def health() -> dict:
+    return {"status": "ok"}
+
+
+class LaunchRequest(BaseModel):
+    input: str
+    language: str | None = None
+    roster: str | None = None
+    stream: bool = False
+
+
+@app.post("/api/runs")
+def launch_run(req: LaunchRequest) -> JSONResponse:
+    with _lock:
+        if _state.process is not None and _state.process.poll() is None:
+            raise HTTPException(status_code=409, detail="A run is already active")
+        RUNS_DIR.mkdir(parents=True, exist_ok=True)
+        cmd = list(CLI_ENTRY)
+        if req.stream:
+            cmd.append("--stream")
+        else:
+            cmd.append(req.input)
+            if req.language:
+                cmd += ["--language", req.language]
+            if req.roster:
+                cmd += ["--roster", req.roster]
+        proc = subprocess.Popen(
+            cmd,
+            cwd=PROJECT_ROOT,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        _state.process = proc
+        _state.output.clear()
+        _state.run_dirs_snapshot = _run_dirs()
+        _state.discovered_run = None
+        _state.started_at = time.time()
+        _state.finished_at = None
+        _state.exit_code = None
+        _state.source_url = req.input if not req.stream else None
+        threading.Thread(target=_reader_loop, args=(proc,), daemon=True).start()
+    return JSONResponse({"started": True, "command": cmd}, status_code=202)
+
+
+@app.get("/api/status")
+def status() -> dict:
+    with _lock:
+        proc = _state.process
+        if proc is None:
+            return {"active": False}
+        _discover_run_dir()
+        active = proc.poll() is None
+        summary_present = bool(
+            _state.discovered_run
+            and (RUNS_DIR / _state.discovered_run / "run_summary.json").exists()
+        )
+        return {
+            "active": active,
+            "exit_code": _state.exit_code if not active else None,
+            "run_dir": _state.discovered_run,
+            "summary_present": summary_present,
+            "output": list(_state.output)[-40:],
+            "source_url": _state.source_url,
+        }
+
+
+@app.get("/api/runs")
+def list_runs() -> dict:
+    if not RUNS_DIR.is_dir():
+        return {"runs": []}
+    runs = []
+    for path in sorted(RUNS_DIR.iterdir(), key=lambda p: p.name, reverse=True):
+        if not path.is_dir():
+            continue
+        runs.append(
+            {
+                "id": path.name,
+                "has_summary": (path / "run_summary.json").exists(),
+                "has_audio": (path / "00_audio.mp3").exists(),
+            }
+        )
+    return {"runs": runs}
+
+
+def _validate_run_id(run_id: str) -> Path:
+    if not run_id or "/" in run_id or run_id.startswith("."):
+        raise HTTPException(status_code=400, detail="Invalid run id")
+    run_dir = RUNS_DIR / run_id
+    if not run_dir.is_dir():
+        raise HTTPException(status_code=404, detail="Run not found")
+    return run_dir
+
+
+def _load_turns(run_dir: Path) -> tuple[list[dict], str]:
+    cleaned = run_dir / "02_cleaned_turns.json"
+    if cleaned.exists():
+        data = json.loads(cleaned.read_text(encoding="utf-8"))
+        if isinstance(data, list):
+            return data, "cleaned"
+        return data.get("turns", []), "cleaned"
+    raw = run_dir / "01_raw_turns.jsonl"
+    if raw.exists():
+        turns = [
+            json.loads(line)
+            for line in raw.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        return turns, "raw"
+    raise HTTPException(status_code=404, detail="No turns available for this run")
+
+
+@app.get("/api/runs/{run_id}/turns")
+def get_turns(run_id: str) -> dict:
+    run_dir = _validate_run_id(run_id)
+    turns, source = _load_turns(run_dir)
+    return {"run_id": run_id, "source": source, "turns": turns}
+
+
+class CorrectRequest(BaseModel):
+    merges: list[str]
+
+
+@app.post("/api/runs/{run_id}/correct")
+def correct_run(run_id: str, req: CorrectRequest) -> dict:
+    run_dir = _validate_run_id(run_id)
+    if not req.merges:
+        raise HTTPException(status_code=400, detail="At least one merge is required")
+    cmd = list(CLI_ENTRY) + ["--correct-run", str(run_dir)]
+    for pair in req.merges:
+        cmd += ["--merge", pair]
+    proc = subprocess.run(cmd, cwd=PROJECT_ROOT, capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise HTTPException(status_code=422, detail=proc.stderr.strip() or proc.stdout.strip())
+    return {"ok": True, "output": proc.stdout.strip()}
+
+
+# --------------------------------------------------------------------------
+# Static UI and media
+# --------------------------------------------------------------------------
+
+app.mount("/media", StaticFiles(directory=RUNS_DIR), name="media")
+app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")
+
+
+def main() -> None:
+    import uvicorn
+
+    uvicorn.run(app, host="127.0.0.1", port=8321)
+
+
+if __name__ == "__main__":
+    main()

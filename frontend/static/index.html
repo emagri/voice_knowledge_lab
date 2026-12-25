@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Voice Knowledge Lab</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>Voice Knowledge Lab</h1>
+    <span id="health"></span>
+  </header>
+
+  <main>
+    <section id="launch-section">
+      <h2>Launch a run</h2>
+      <form id="launch-form">
+        <label>Input (file path or media URL)
+          <input type="text" id="launch-input" required>
+        </label>
+        <label>Language (optional)
+          <input type="text" id="launch-language" placeholder="e.g. en, it">
+        </label>
+        <label>Roster (optional JSON)
+          <input type="text" id="launch-roster" placeholder='{"names": ["Alice", "Bob"]}'>
+        </label>
+        <label class="inline"><input type="checkbox" id="launch-stream"> Streaming mode</label>
+        <button type="submit">Run</button>
+      </form>
+      <div id="launch-error" class="error" hidden></div>
+    </section>
+
+    <section id="status-section" hidden>
+      <h2>Run status</h2>
+      <pre id="status-output"></pre>
+    </section>
+
+    <section id="runs-section">
+      <h2>Runs</h2>
+      <ul id="runs-list"></ul>
+    </section>
+
+    <section id="inspector-section" hidden>
+      <h2>Inspecting <span id="inspector-run-id"></span>
+        <a id="source-link" href="#" target="_blank" rel="noopener" hidden>open source</a>
+        <span id="turns-source-label" class="muted"></span>
+      </h2>
+      <div id="inspector-panels">
+        <div id="media-panel">
+          <audio id="media-player" controls></audio>
+        </div>
+        <div id="transcript-panel"></div>
+      </div>
+      <div id="merge-controls">
+        <select id="merge-from"></select>
+        <span>&rarr;</span>
+        <select id="merge-to"></select>
+        <button id="merge-button" type="button">Merge speakers</button>
+        <div id="merge-error" class="error" hidden></div>
+      </div>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

@@ -60,11 +60,12 @@ when the run completes or fails.
 - **THEN** the frontend reports the failure with the subprocess's error output
 
 ### Requirement: Run inspection with synchronized panels
-For an existing run, the frontend SHALL render a media panel (a video player
-when the source was a video URL, an audio player otherwise) and a transcript
-panel listing turns with speaker and timestamps, synchronized in both
-directions: clicking a transcript turn seeks the media to its start time, and
-as media playback advances the corresponding turn is highlighted.
+For an existing run, the frontend SHALL render a media panel (an audio player;
+the backend persists only audio for every run) and a transcript panel listing
+turns with speaker and timestamps, synchronized in both directions: clicking a
+transcript turn seeks the media to its start time, and as media playback
+advances the corresponding turn is highlighted. When the launching session
+knows the original source URL, the frontend SHALL offer a link to it.
 
 #### Scenario: Jump from transcript to media
 - **WHEN** the user clicks a transcript turn
@@ -75,9 +76,10 @@ as media playback advances the corresponding turn is highlighted.
 - **WHEN** media playback reaches a turn's time range
 - **THEN** the transcript panel highlights that turn and scrolls it into view
 
-#### Scenario: Audio-only run
-- **WHEN** the run has no video source
-- **THEN** the media panel renders an audio player instead of a video
+#### Scenario: Source link for URL-launched runs
+- **WHEN** the user launched the run from a media URL in the same frontend
+  session and inspects that run
+- **THEN** the frontend shows a link to the original source URL
 
 ### Requirement: Post-hoc speaker correction
 The frontend SHALL allow merging detected speakers into a canonical name for a
