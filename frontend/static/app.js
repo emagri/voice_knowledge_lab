@@ -122,7 +122,11 @@ async function loadRuns() {
     btn.textContent = run.id;
     const flags = document.createElement("span");
     flags.className = "flags";
-    flags.textContent = [run.has_summary ? "summary" : null, run.has_audio ? "audio" : null]
+    flags.textContent = [
+      run.has_summary ? "summary" : null,
+      run.has_audio ? "audio" : null,
+      ...(run.tags || []),
+    ]
       .filter(Boolean)
       .join(", ");
     btn.appendChild(flags);
@@ -151,7 +155,6 @@ async function openInspector(runId) {
   const sourceUrl = sessionSourceUrls.get(runId);
   $("source-link").hidden = !sourceUrl;
   if (sourceUrl) $("source-link").href = sourceUrl;
-  $("media-player").src = `/media/${encodeURIComponent(runId)}/00_audio.mp3`;
 
   let body;
   try {
@@ -162,6 +165,13 @@ async function openInspector(runId) {
   }
   turns = body.turns || [];
   $("turns-source-label").textContent = `(source: ${body.source})`;
+  $("triage-tags").textContent = (body.tags || []).join(", ");
+  // Text runs have no audio clock: no media panel, no timestamps, no seek.
+  const isText = body.kind === "text";
+  $("media-panel").hidden = isText;
+  if (!isText) {
+    $("media-player").src = `/media/${encodeURIComponent(runId)}/00_audio.mp3`;
+  }
   renderTranscript();
   renderMergeOptions();
 }
@@ -175,17 +185,23 @@ function renderTranscript() {
     div.className = "turn";
     const meta = document.createElement("div");
     meta.className = "meta";
-    meta.textContent = `${fmtTime(turn.start_seconds)}-${fmtTime(turn.end_seconds)}  ${turn.speaker}`;
+    if (turn.start_seconds == null || turn.end_seconds == null) {
+      meta.textContent = turn.speaker; // text-derived turn: no timestamps
+    } else {
+      meta.textContent = `${fmtTime(turn.start_seconds)}-${fmtTime(turn.end_seconds)}  ${turn.speaker}`;
+    }
     const text = document.createElement("div");
     text.textContent = turn.text;
     div.appendChild(meta);
     div.appendChild(text);
-    div.addEventListener("click", () => {
-      followPausedUntil = 0; // an explicit click resumes auto-follow
-      const player = $("media-player");
-      player.currentTime = turn.start_seconds;
-      player.play();
-    });
+    if (turn.start_seconds != null) {
+      div.addEventListener("click", () => {
+        followPausedUntil = 0; // an explicit click resumes auto-follow
+        const player = $("media-player");
+        player.currentTime = turn.start_seconds;
+        player.play();
+      });
+    }
     panel.appendChild(div);
     activeTurnEls.push(div);
   });

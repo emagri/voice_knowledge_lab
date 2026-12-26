@@ -1,11 +1,18 @@
 # Voice Knowledge Lab
 
-Pipeline for transcribing, cleaning, and summarizing audio with local models.
+Pipeline for transcribing, cleaning, and summarizing audio — and for parsing
+already-written text — with local models.
 
 Two modes:
 
-- **Batch**: run the full STT → Clean → Summarize pipeline on a recorded file or a media URL (e.g. YouTube).
+- **Batch**: run the full STT → Clean → Summarize pipeline on a recorded file or a media URL (e.g. YouTube), or parse a text file / web page / subtitle file straight into speaker turns and clean + summarize them.
 - **Streaming**: ingest a live audio stream (or real-time file replay), producing a raw transcript in near-real time while transcription-free cleaning catches up afterwards.
+
+Every batch input is **triaged** first: the program detects whether it is text
+or media and prints tags such as `[triage] input:text format:srt` or
+`[triage] input:media source:url`. The tags are persisted as `triage.json` in
+the run directory. Media inputs are always assumed to contain speech; for a
+music URL, use `--download-only` to save the MP3 and stop.
 
 ## Prerequisites
 
@@ -21,8 +28,10 @@ Two modes:
 
 ## Speaker diarization: setup prerequisites (Hugging Face gate)
 
-Speaker detection (`diarization.enabled: true` in `config/pipeline.yaml`) runs
+Speaker detection is **enabled by default** in `config/pipeline.yaml` and runs
 the pyannote diarization pipeline, whose weights are hosted on Hugging Face.
+The steps below are therefore the required path for diarized output; without
+them runs still complete, degrading to the constant speaker label (see below).
 A fresh machine needs these one-time steps:
 
 1. **Install the optional extra** (pulls `pyannote.audio`, `torch`, ~1–2 GB):
@@ -31,8 +40,9 @@ A fresh machine needs these one-time steps:
    uv sync --extra diarization
    ```
 
-   The extra is optional: with `diarization.enabled: false` (the default) the
-   diarizer is never imported and torch is not needed.
+   The extra is optional: without it the diarizer degrades gracefully
+   (`detection_status: "unavailable"`) and the run completes with the constant
+   speaker label.
 
    **Warning — re-syncs remove the extra.** `uv sync` is an exact sync: a later
    bare `uv sync` (or `uv sync` with any other extra set) silently uninstalls
@@ -67,12 +77,10 @@ A fresh machine needs these one-time steps:
 After these steps a diarized batch run works out of the box:
 
 ```bash
-uv run --extra diarization voice-knowledge-lab data/samples/Patrimoniale.mp3 \
-    --config config/pipeline_diarization.yaml
+uv run --extra diarization voice-knowledge-lab data/samples/Patrimoniale.mp3
 ```
 
-(`config/pipeline_diarization.yaml` is a copy of `config/pipeline.yaml` with
-`diarization.enabled: true`; the `turns.max_turn_duration_seconds` key bounds
+(The `turns.max_turn_duration_seconds` key in `config/pipeline.yaml` bounds
 turn length so continuous audio never collapses into one oversized turn.)
 
 If the gate blocks the download anyway (conditions not accepted, no token,
@@ -94,7 +102,14 @@ uv run voice-knowledge-lab data/samples/Patrimoniale.mp3 --config config/pipelin
 # 16 kHz mono MP3 first (00_audio.mp3), then the pipeline runs as usual
 uv run voice-knowledge-lab "https://www.youtube.com/watch?v=..." --config config/pipeline.yaml
 
+# Text input: a subtitle file, a plain-text file, or any web page. Triage
+# classifies it (e.g. [triage] input:text format:srt); structured .srt/.vtt
+# files parse deterministically, pages and prose go through the LLM tier
+uv run voice-knowledge-lab data/samples/interview.srt --config config/pipeline.yaml
+uv run voice-knowledge-lab "https://example.com/article" --config config/pipeline.yaml
+
 # Download-only: save just the MP3 (data/downloads/<title>.mp3), no pipeline
+# (the escape hatch when a media URL is music, not speech)
 uv run voice-knowledge-lab "https://www.youtube.com/watch?v=..." --download-only
 
 # Streaming mode: live ingestion with real-time file replay as the source
@@ -112,7 +127,7 @@ Options:
 
 | Option | Description |
 |---|---|
-| `audio` | Input audio file (`.wav`, `.mp3`, `.m4a`) or an `http(s)` media URL; required unless `--stream` |
+| `audio` | Input file — audio (`.wav`, `.mp3`, `.m4a`, …) or text (`.txt`, `.srt`, `.vtt`, `.md`) — or an `http(s)` URL (media or text); required unless `--stream` |
 | `--config` | Path to YAML config (default `config/pipeline.yaml`) |
 | `--language` | Optional language code (e.g. `en`, `it`) |
 | `--roster` | Optional JSON roster naming the participants (see below) |
@@ -134,12 +149,14 @@ Each run writes to a timestamped directory under `data/runs/`:
   | File | Format | When written |
   |---|---|---|
   | `00_audio.mp3` | 16 kHz mono MP3 of the source audio | URL inputs only, before any pipeline step; local-file runs have no such artifact |
-  | `01_raw_turns.jsonl` | JSONL, one turn per line (`{index, start_seconds, end_seconds, speaker, text}`) | append-only, turn by turn as produced |
+  | `00_input.txt` | fetched body of a text URL | text URL inputs only, during triage |
+  | `01_raw_turns.jsonl` | JSONL, one turn per line (`{index, start_seconds, end_seconds, speaker, text}`; timings are `null` for text-derived turns) | append-only, turn by turn as produced |
   | `02_cleaned_turns.json` | JSON array of the same turn objects | rewritten after each cleaning batch |
   | `03_summary.md` | Markdown | when summarization completes |
   | `diarization.json` | raw speaker spans + detected label count | after the diarization step (empty spans when detection is off/unavailable) |
   | `speaker_overrides.json` | `{old_speaker: canonical_speaker}` | only after a correction is applied (see below) |
   | `run_summary.json` | run output incl. `speaker_attribution` (label→name mapping, detection status) | at the end |
+  | `triage.json` | `{kind, tags}` — the detected input type (e.g. `["input:text", "format:srt"]`) | right after triage, before any pipeline step |
 
   Artifacts are written **incrementally**: the run directory is created at start and each
   file appears as soon as its step completes, so a failure in a later step never destroys

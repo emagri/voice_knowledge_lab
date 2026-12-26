@@ -118,6 +118,7 @@ class TestIncrementalPersistence(IncrementalPersistenceTestBase):
                 "03_summary.md",
                 "diarization.json",
                 "run_summary.json",
+                "triage.json",
             ],
         )
         # 01 is JSONL: one turn per line, as produced.
@@ -143,8 +144,10 @@ class TestIncrementalPersistence(IncrementalPersistenceTestBase):
         self.assertIsNotNone(exc.run_dir)
         self.assertTrue(exc.run_dir.exists())
         names = sorted(p.name for p in exc.run_dir.iterdir())
-        # Raw turns (and the always-written diarization record) survive.
-        self.assertEqual(names, ["01_raw_turns.jsonl", "diarization.json"])
+        # Raw turns (and the always-written diarization/triage records) survive.
+        self.assertEqual(
+            names, ["01_raw_turns.jsonl", "diarization.json", "triage.json"]
+        )
 
 
 class TestStepErrorAnnotation(IncrementalPersistenceTestBase):

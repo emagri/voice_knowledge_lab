@@ -122,6 +122,46 @@ class BrowsingApiTest(unittest.TestCase):
         self.assertEqual(part.status_code, 206)
         self.assertEqual(part.content, self.audio_bytes[3:11])
 
+    def test_text_run_exposes_kind_tags_and_null_timings(self):
+        """generalized-text-input tasks 4.2/4.3: text runs are served with
+        kind/tags and timestamp-less turns."""
+        text_run = self.runs_root / "20990101_000001_text"
+        text_run.mkdir()
+        (text_run / "triage.json").write_text(
+            json.dumps({"kind": "text", "tags": ["input:text", "format:srt"]})
+        )
+        (text_run / "02_cleaned_turns.json").write_text(
+            json.dumps(
+                [
+                    {
+                        "index": 0,
+                        "start_seconds": None,
+                        "end_seconds": None,
+                        "speaker": "Alice",
+                        "text": "hi",
+                    }
+                ]
+            )
+        )
+        entry = next(
+            r for r in self.client.get("/api/runs").json()["runs"]
+            if r["id"] == text_run.name
+        )
+        self.assertEqual(entry["kind"], "text")
+        self.assertEqual(entry["tags"], ["input:text", "format:srt"])
+        body = self.client.get(f"/api/runs/{text_run.name}/turns").json()
+        self.assertEqual(body["kind"], "text")
+        self.assertEqual(body["tags"], ["input:text", "format:srt"])
+        self.assertIsNone(body["turns"][0]["start_seconds"])
+
+    def test_audio_run_without_triage_reports_null_kind(self):
+        entry = next(
+            r for r in self.client.get("/api/runs").json()["runs"]
+            if r["id"] == self.run_id
+        )
+        self.assertIsNone(entry["kind"])
+        self.assertEqual(entry["tags"], [])
+
 
 @unittest.skipUnless(FASTAPI_AVAILABLE, "frontend extra not installed")
 class LaunchStatusTest(unittest.TestCase):
@@ -171,6 +211,15 @@ class LaunchStatusTest(unittest.TestCase):
             )
         self.assertEqual(body["exit_code"], 3)
         self.assertFalse(body["summary_present"])
+
+    def test_text_launch_passes_input_to_cli_argv(self):
+        """generalized-text-input task 4.1: a text input is handed to the
+        CLI exactly like any other batch input."""
+        resp = self.client.post("/api/runs", json={"input": "notes.srt"})
+        self.assertEqual(resp.status_code, 202)
+        command = resp.json()["command"]
+        self.assertIn("notes.srt", command)
+        wait_status(self.client, lambda b: not b["active"] and b["exit_code"] is not None)
 
 
 @unittest.skipUnless(FASTAPI_AVAILABLE, "frontend extra not installed")

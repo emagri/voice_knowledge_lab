@@ -22,7 +22,7 @@
     <section id="tab-launch" class="tab-panel active">
       <h2>Launch a run</h2>
       <form id="launch-form">
-        <label>Input (file path or media URL)
+        <label>Input (audio/video/text file, or URL)
           <input type="text" id="launch-input" required>
         </label>
         <label>Language (optional)
@@ -53,6 +53,7 @@
           <a id="source-link" href="#" target="_blank" rel="noopener" hidden>open source</a>
           <span id="turns-source-label" class="muted"></span>
         </h2>
+        <div id="triage-tags" class="flags"></div>
         <div id="inspector-panels">
           <div id="media-panel">
             <audio id="media-player" controls></audio>

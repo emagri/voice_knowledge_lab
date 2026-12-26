@@ -40,11 +40,13 @@ turns:
                                # boundaries, so a long recording never collapses into one
                                # oversized turn even without speaker detection
 
-# Speaker diarization (batch path only). Optional heavy dependency:
-# `uv sync --extra diarization` installs pyannote/torch; with enabled: false
-# they are never imported. Weights are gated on Hugging Face - see README.
+# Speaker diarization (batch path only). On by default (change
+# generalized-text-input): runs degrade gracefully (detection_status
+# "unavailable") when the optional heavy dependency is missing. `uv sync
+# --extra diarization` installs pyannote/torch; weights are gated on
+# Hugging Face - see README (the required path for diarized output).
 diarization:
-  enabled: false
+  enabled: true
   model: "pyannote/speaker-diarization-community-1"
   # token: null                # optional HF token; defaults to HF_TOKEN / cached login
 

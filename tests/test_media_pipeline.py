@@ -91,10 +91,19 @@ class MediaPipelineTest(unittest.TestCase):
             self.decoded_paths.append(path)
             return np.zeros(100, dtype=np.float32)
 
+        from voice_knowledge_lab.triage import TriageResult
+
         patches = [
             mock.patch.object(stt_module, "WhisperModel", return_value=FakeWhisperModel()),
             mock.patch.object(stt_module, "decode_audio", side_effect=fake_decode_audio),
             mock.patch("voice_knowledge_lab.pipeline.LlamaServerClient", FakeLLMClient),
+            # The fake URLs below are not real media sites: stub triage so the
+            # resolver behaviour stays under test (generalized-text-input).
+            mock.patch.object(
+                pipeline_module,
+                "triage",
+                return_value=TriageResult(kind="media", tags=["input:media", "source:url"]),
+            ),
         ]
         for p in patches:
             p.start()

@@ -1,8 +1,10 @@
 """Unit tests for the batch-path turn and roster models (schemas.py).
 
 Change add-speaker-turns-to-batch-pipeline, task 2.1: the batch pipeline emits
-turn lists, not text blobs. A turn missing its start time or speaker must be
-rejected; turn lists must survive JSON round-trips unchanged.
+turn lists, not text blobs. A turn missing its speaker must be rejected; turn
+lists must survive JSON round-trips unchanged. Change generalized-text-input:
+turn timings are optional (text-derived turns carry none); a missing speaker is
+still rejected.
 """
 
 import json
@@ -38,17 +40,33 @@ class TestTurnModel(unittest.TestCase):
         restored = [Turn.model_validate(item) for item in json.loads(payload)]
         self.assertEqual(restored, turns)
 
-    def test_turn_missing_start_time_rejected(self):
-        with self.assertRaises(ValidationError):
-            Turn.model_validate(
-                {"index": 0, "end_seconds": 5.0, "speaker": "SPEAKER_00", "text": "hi"}
-            )
+    def test_turn_without_timings_is_valid(self):
+        # Text-derived turns carry no times (generalized-text-input).
+        turn = Turn.model_validate(
+            {"index": 0, "speaker": "SPEAKER_00", "text": "hi"}
+        )
+        self.assertIsNone(turn.start_seconds)
+        self.assertIsNone(turn.end_seconds)
 
-    def test_turn_missing_end_time_rejected(self):
-        with self.assertRaises(ValidationError):
-            Turn.model_validate(
-                {"index": 0, "start_seconds": 0.0, "speaker": "SPEAKER_00", "text": "hi"}
-            )
+    def test_turn_without_timings_json_round_trip(self):
+        turn = Turn(index=0, speaker="SPEAKER_00", text="hi")
+        restored = Turn.model_validate(json.loads(turn.model_dump_json()))
+        self.assertEqual(restored, turn)
+        self.assertIsNone(restored.start_seconds)
+        self.assertIsNone(restored.end_seconds)
+
+    def test_audio_shaped_turn_still_validates(self):
+        turn = Turn.model_validate(
+            {
+                "index": 0,
+                "start_seconds": 0.0,
+                "end_seconds": 5.0,
+                "speaker": "SPEAKER_00",
+                "text": "hi",
+            }
+        )
+        self.assertEqual(turn.start_seconds, 0.0)
+        self.assertEqual(turn.end_seconds, 5.0)
 
     def test_turn_missing_speaker_rejected(self):
         with self.assertRaises(ValidationError):

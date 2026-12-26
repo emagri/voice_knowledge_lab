@@ -98,7 +98,8 @@ class PipelineSmokeTest(unittest.TestCase):
         )
 
         # The turn-grained artifact set (01_raw_transcript.txt and
-        # 02_cleaned_text.txt are gone).
+        # 02_cleaned_text.txt are gone); triage.json is always written
+        # (generalized-text-input).
         names = sorted(p.name for p in run_dir.iterdir())
         self.assertEqual(
             names,
@@ -108,6 +109,7 @@ class PipelineSmokeTest(unittest.TestCase):
                 "03_summary.md",
                 "diarization.json",
                 "run_summary.json",
+                "triage.json",
             ],
         )
         # The STT segments became timed turns.

@@ -7,6 +7,9 @@ groups. Artifacts of a run directory:
 
 - ``00_audio.mp3``          URL inputs only: the resolved source audio, the
                             first artifact of the run (video-url-ingestion)
+- ``00_input.txt``          text URL inputs only: the fetched body triage
+                            downloaded (generalized-text-input)
+- ``triage.json``           input classification: kind + tags (always written)
 - ``01_raw_turns.jsonl``    append-only, one turn per line, as produced
 - ``02_cleaned_turns.json`` JSON array, rewritten after each cleaning batch
 - ``03_summary.md``         unchanged summary markdown
@@ -14,6 +17,10 @@ groups. Artifacts of a run directory:
                             empty when detection is disabled or unavailable)
 - ``run_summary.json``      run output incl. label->name mapping and detection
                             status
+
+Text runs (change generalized-text-input) skip resolution/STT/diarization:
+triage classifies the input, ``text_ingest`` parses it into turns, and the
+shared cleaning/summarization tail runs unchanged.
 
 Artifacts are written incrementally: a failure in a later step never destroys
 the results of earlier steps (batch-pipeline spec).
@@ -33,6 +40,7 @@ from pathlib import Path
 
 import yaml
 
+from . import text_ingest
 from .cleaner import TranscriptCleaner
 from .diarizer import (
     DEFAULT_DIARIZATION_MODEL,
@@ -41,11 +49,13 @@ from .diarizer import (
 )
 from .llm_client import LlamaServerClient
 from .media_resolver import is_url, resolve_media_to_mp3
-from .schemas import PipelineRunOutput, PipelineStepError
+from .schemas import PipelineRunOutput, PipelineStepError, Turn
 from .speakers import build_attribution, load_roster
 from .stt import DEFAULT_SLICE_SECONDS, SpeechToTextEngine
 from .summarizer import TextSummarizer
+from .triage import TriageResult, triage
 from .turns import (
+    CONSTANT_SPEAKER_LABEL,
     DEFAULT_GAP_TOLERANCE_SECONDS,
     DEFAULT_MAX_TURN_DURATION_SECONDS,
     DEFAULT_MIN_SPLIT_SPAN_SECONDS,
@@ -75,6 +85,57 @@ def _build_client(llm_cfg: dict, step_cfg: dict) -> LlamaServerClient:
     )
 
 
+def _build_text_turns(
+    cfg: dict, triage_result: TriageResult, run_dir: Path
+) -> tuple[list[Turn], object, dict[str, str | float | int | None]]:
+    """Parse a text input into raw turns and write ``01_raw_turns.jsonl``.
+
+    Tier dispatch follows the triage format tag: structured ``srt``/``vtt``
+    parse deterministically, ``html`` is extracted to readable text and then
+    goes through the LLM prose tier, ``prose`` goes straight to it. Only the
+    LLM tier degrades (inside ``parse_prose``); malformed structured input or
+    failed extraction raises for the caller to wrap.
+    """
+    fmt = next(
+        (
+            tag.split(":", 1)[1]
+            for tag in triage_result.tags
+            if tag.startswith("format:")
+        ),
+        "prose",
+    )
+    body = Path(triage_result.text_path).read_text(encoding="utf-8")
+    meta: dict[str, str | float | int | None] = {"format": fmt}
+    if fmt == "srt":
+        turns = text_ingest.parse_srt(body)
+    elif fmt == "vtt":
+        turns = text_ingest.parse_vtt(body)
+    else:
+        if fmt == "html":
+            body = text_ingest.extract_html(body)
+        llm_cfg = cfg["llm"]
+        steps_cfg = llm_cfg["steps"]
+        prose_cfg = steps_cfg.get("text_prose") or steps_cfg["cleaner"]
+        chunking_cfg = llm_cfg.get("chunking") or {}
+        turns, prose_meta = text_ingest.parse_prose(
+            _build_client(llm_cfg, prose_cfg),
+            prose_cfg["model"],
+            body,
+            max_chunk_tokens=chunking_cfg.get(
+                "max_chunk_tokens", DEFAULT_MAX_CHUNK_TOKENS
+            ),
+        )
+        meta.update(prose_meta)
+
+    # No voice detection ran for text input: the attribution record reports
+    # detection as disabled (labels come from parsing, not from voices).
+    attribution = build_attribution("disabled", None, None)
+    with (run_dir / "01_raw_turns.jsonl").open("w", encoding="utf-8") as f:
+        for turn in turns:
+            f.write(turn.model_dump_json() + "\n")
+    return turns, attribution, meta
+
+
 def _new_run_dir(runs_root: Path) -> Path:
     """Create a fresh timestamped run directory (suffix on same-second collision)."""
     base = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -98,113 +159,146 @@ def run_first_three_steps(
     runs_root = Path(cfg.get("output", {}).get("runs_dir", "data/runs"))
     run_dir = _new_run_dir(runs_root)
 
+    # --- Triage: classify the input as text or media before any heavy step
+    # (generalized-text-input). Tags are printed at run start and persisted.
+    try:
+        triage_result = triage(audio_path, run_dir)
+    except Exception as exc:  # noqa: BLE001 - re-raised with run context
+        raise PipelineStepError("triage", run_dir=run_dir, cause=exc) from exc
+    (run_dir / "triage.json").write_text(
+        json.dumps({"kind": triage_result.kind, "tags": triage_result.tags}, indent=2)
+        + "\n",
+        encoding="utf-8",
+    )
+    print("[triage] " + " ".join(triage_result.tags))
+
     # --- Step 0 (URL inputs only): resolve the media URL to 00_audio.mp3,
     # the first artifact of the run and the input for every later step.
     # Local-file runs skip this entirely (video-url-ingestion spec).
     input_kind = "url" if is_url(audio_path) else "file"
     source_url = str(audio_path) if input_kind == "url" else None
-    if input_kind == "url":
-        resolved_audio = run_dir / "00_audio.mp3"
+
+    steps_meta: dict[str, dict[str, str | float | int | None]] = {}
+    timings: dict[str, float] = {}
+
+    if triage_result.kind == "text":
+        # --- Text run: turns come from the parsed text (no resolution,
+        # STT, or diarization); cleaning and summarization are shared below.
         try:
-            resolve_media_to_mp3(source_url, resolved_audio)
+            raw_turns, attribution, text_meta = _build_text_turns(
+                cfg, triage_result, run_dir
+            )
+        except PipelineStepError:
+            raise
         except Exception as exc:  # noqa: BLE001 - re-raised with run context
-            raise PipelineStepError("media_resolver", run_dir=run_dir, cause=exc) from exc
-        audio_path = resolved_audio
+            raise PipelineStepError("text_ingest", run_dir=run_dir, cause=exc) from exc
+        steps_meta["text_ingest"] = text_meta
+    else:
+        if input_kind == "url":
+            resolved_audio = run_dir / "00_audio.mp3"
+            try:
+                resolve_media_to_mp3(source_url, resolved_audio)
+            except Exception as exc:  # noqa: BLE001 - re-raised with run context
+                raise PipelineStepError("media_resolver", run_dir=run_dir, cause=exc) from exc
+            audio_path = resolved_audio
 
-    diar_cfg = cfg.get("diarization") or {}
-    turns_cfg = cfg.get("turns") or {}
-    gap_tolerance = float(
-        turns_cfg.get("gap_tolerance_seconds", DEFAULT_GAP_TOLERANCE_SECONDS)
-    )
-    max_turn_duration = float(
-        turns_cfg.get(
-            "max_turn_duration_seconds", DEFAULT_MAX_TURN_DURATION_SECONDS
+        diar_cfg = cfg.get("diarization") or {}
+        turns_cfg = cfg.get("turns") or {}
+        gap_tolerance = float(
+            turns_cfg.get("gap_tolerance_seconds", DEFAULT_GAP_TOLERANCE_SECONDS)
         )
-    )
-
-    # --- Step 1: STT (timed segments, no LLM work yet) ---
-    stt_cfg = cfg["stt"]
-    try:
-        stt = SpeechToTextEngine(
-            model_size=stt_cfg["model_size"],
-            device=stt_cfg["device"],
-            compute_type=stt_cfg["compute_type"],
-            slice_seconds=stt_cfg.get("slice_seconds", DEFAULT_SLICE_SECONDS),
-        )
-        stt_res = stt.transcribe(audio_path, language=language)
-    except PipelineStepError:
-        raise
-    except Exception as exc:  # noqa: BLE001 - re-raised with run context
-        raise PipelineStepError("stt", run_dir=run_dir, cause=exc) from exc
-
-    # --- Step 2: diarization (optional; failure degrades, never aborts) ---
-    spans = None
-    detection_status = "disabled"
-    failure_reason: str | None = None
-    diarization_enabled = bool(diar_cfg.get("enabled", False))
-    diarization_seconds = 0.0
-    if diarization_enabled:
-        diarization_start = time.perf_counter()
-        try:
-            spans = run_diarization(
-                audio_path,
-                model_id=diar_cfg.get("model", DEFAULT_DIARIZATION_MODEL),
-                token=diar_cfg.get("token"),
-            )
-            detection_status = "ok"
-        except DiarizationUnavailableError as exc:
-            spans = None
-            detection_status = "unavailable"
-            failure_reason = exc.reason
-        diarization_seconds = time.perf_counter() - diarization_start
-
-    diarization_payload = {
-        "enabled": diarization_enabled,
-        "model": diar_cfg.get("model", DEFAULT_DIARIZATION_MODEL),
-        "detection_status": detection_status,
-        "failure_reason": failure_reason,
-        "label_count": len({span.label for span in spans}) if spans else 0,
-        "spans": [span.model_dump() for span in spans] if spans else [],
-    }
-    (run_dir / "diarization.json").write_text(
-        json.dumps(diarization_payload, indent=2) + "\n", encoding="utf-8"
-    )
-
-    # --- Roster and attribution record (a hint, never a constraint) ---
-    roster = load_roster(roster_path)
-    attribution = build_attribution(
-        detection_status, spans, roster, failure_reason=failure_reason
-    )
-
-    # --- Step 3: turn formation (append-only raw turns, written as produced) ---
-    # With diarization spans, a segment straddling a speaker change is split
-    # at word boundaries first (design decision 9).
-    segments_for_turns = stt_res.segments
-    if spans is not None:
-        min_split_span = float(
+        max_turn_duration = float(
             turns_cfg.get(
-                "min_split_span_seconds", DEFAULT_MIN_SPLIT_SPAN_SECONDS
+                "max_turn_duration_seconds", DEFAULT_MAX_TURN_DURATION_SECONDS
             )
         )
-        segments_for_turns = split_segments(
-            stt_res.segments, spans, min_split_span
+
+        # --- Step 1: STT (timed segments, no LLM work yet) ---
+        stt_cfg = cfg["stt"]
+        try:
+            stt = SpeechToTextEngine(
+                model_size=stt_cfg["model_size"],
+                device=stt_cfg["device"],
+                compute_type=stt_cfg["compute_type"],
+                slice_seconds=stt_cfg.get("slice_seconds", DEFAULT_SLICE_SECONDS),
+            )
+            stt_res = stt.transcribe(audio_path, language=language)
+        except PipelineStepError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - re-raised with run context
+            raise PipelineStepError("stt", run_dir=run_dir, cause=exc) from exc
+
+        # --- Step 2: diarization (optional; failure degrades, never aborts) ---
+        spans = None
+        detection_status = "disabled"
+        failure_reason: str | None = None
+        diarization_enabled = bool(diar_cfg.get("enabled", False))
+        diarization_seconds = 0.0
+        if diarization_enabled:
+            diarization_start = time.perf_counter()
+            try:
+                spans = run_diarization(
+                    audio_path,
+                    model_id=diar_cfg.get("model", DEFAULT_DIARIZATION_MODEL),
+                    token=diar_cfg.get("token"),
+                )
+                detection_status = "ok"
+            except DiarizationUnavailableError as exc:
+                spans = None
+                detection_status = "unavailable"
+                failure_reason = exc.reason
+            diarization_seconds = time.perf_counter() - diarization_start
+
+        diarization_payload = {
+            "enabled": diarization_enabled,
+            "model": diar_cfg.get("model", DEFAULT_DIARIZATION_MODEL),
+            "detection_status": detection_status,
+            "failure_reason": failure_reason,
+            "label_count": len({span.label for span in spans}) if spans else 0,
+            "spans": [span.model_dump() for span in spans] if spans else [],
+        }
+        (run_dir / "diarization.json").write_text(
+            json.dumps(diarization_payload, indent=2) + "\n", encoding="utf-8"
         )
-    raw_turns_path = run_dir / "01_raw_turns.jsonl"
-    raw_turns = []
-    with raw_turns_path.open("a", encoding="utf-8") as f:
-        for turn in iter_turns(
-            segments_for_turns,
-            spans=spans,
-            gap_tolerance_seconds=gap_tolerance,
-            max_turn_duration_seconds=max_turn_duration,
-        ):
-            # Roster names replace detected labels in the output turns; the
-            # raw spans in diarization.json stay the untouched model evidence.
-            named = attribution.label_to_name.get(turn.speaker, turn.speaker)
-            turn = turn.model_copy(update={"speaker": named})
-            f.write(turn.model_dump_json() + "\n")
-            f.flush()
-            raw_turns.append(turn)
+
+        # --- Roster and attribution record (a hint, never a constraint) ---
+        roster = load_roster(roster_path)
+        attribution = build_attribution(
+            detection_status, spans, roster, failure_reason=failure_reason
+        )
+
+        # --- Step 3: turn formation (append-only raw turns, written as produced) ---
+        # With diarization spans, a segment straddling a speaker change is split
+        # at word boundaries first (design decision 9).
+        segments_for_turns = stt_res.segments
+        if spans is not None:
+            min_split_span = float(
+                turns_cfg.get(
+                    "min_split_span_seconds", DEFAULT_MIN_SPLIT_SPAN_SECONDS
+                )
+            )
+            segments_for_turns = split_segments(
+                stt_res.segments, spans, min_split_span
+            )
+        raw_turns_path = run_dir / "01_raw_turns.jsonl"
+        raw_turns = []
+        with raw_turns_path.open("a", encoding="utf-8") as f:
+            for turn in iter_turns(
+                segments_for_turns,
+                spans=spans,
+                gap_tolerance_seconds=gap_tolerance,
+                max_turn_duration_seconds=max_turn_duration,
+            ):
+                # Roster names replace detected labels in the output turns; the
+                # raw spans in diarization.json stay the untouched model evidence.
+                named = attribution.label_to_name.get(turn.speaker, turn.speaker)
+                turn = turn.model_copy(update={"speaker": named})
+                f.write(turn.model_dump_json() + "\n")
+                f.flush()
+                raw_turns.append(turn)
+        timings["stt"] = round(stt_res.elapsed_seconds, 2)
+        if diarization_enabled:
+            timings["diarization"] = round(diarization_seconds, 2)
 
     llm_cfg = cfg["llm"]
     steps_cfg = llm_cfg["steps"]
@@ -267,13 +361,8 @@ def run_first_three_steps(
         ) from exc
     (run_dir / "03_summary.md").write_text(sum_res.content + "\n", encoding="utf-8")
 
-    timings = {
-        "stt": round(stt_res.elapsed_seconds, 2),
-        "cleaner": round(clean_res.elapsed_seconds, 2),
-        "summarizer": round(sum_res.elapsed_seconds, 2),
-    }
-    if diarization_enabled:
-        timings["diarization"] = round(diarization_seconds, 2)
+    timings["cleaner"] = round(clean_res.elapsed_seconds, 2)
+    timings["summarizer"] = round(sum_res.elapsed_seconds, 2)
 
     output = PipelineRunOutput(
         audio_path=str(audio_path),
@@ -284,7 +373,7 @@ def run_first_three_steps(
         summary=sum_res.content,
         timings_seconds=timings,
         speaker_attribution=attribution,
-        steps={"cleaner": clean_res.metadata},
+        steps={**steps_meta, "cleaner": clean_res.metadata},
     )
     (run_dir / "run_summary.json").write_text(
         output.model_dump_json(indent=2) + "\n", encoding="utf-8"

@@ -155,6 +155,17 @@ def status() -> dict:
         }
 
 
+def _read_triage(run_dir: Path) -> dict | None:
+    """Triage record of a run ({kind, tags}), or None when absent."""
+    path = run_dir / "triage.json"
+    if not path.exists():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return None
+
+
 @app.get("/api/runs")
 def list_runs() -> dict:
     if not RUNS_DIR.is_dir():
@@ -163,11 +174,14 @@ def list_runs() -> dict:
     for path in sorted(RUNS_DIR.iterdir(), key=lambda p: p.name, reverse=True):
         if not path.is_dir():
             continue
+        triage = _read_triage(path)
         runs.append(
             {
                 "id": path.name,
                 "has_summary": (path / "run_summary.json").exists(),
                 "has_audio": (path / "00_audio.mp3").exists(),
+                "kind": triage["kind"] if triage else None,
+                "tags": triage["tags"] if triage else [],
             }
         )
     return {"runs": runs}
@@ -204,7 +218,14 @@ def _load_turns(run_dir: Path) -> tuple[list[dict], str]:
 def get_turns(run_id: str) -> dict:
     run_dir = _validate_run_id(run_id)
     turns, source = _load_turns(run_dir)
-    return {"run_id": run_id, "source": source, "turns": turns}
+    triage = _read_triage(run_dir)
+    return {
+        "run_id": run_id,
+        "source": source,
+        "kind": triage["kind"] if triage else None,
+        "tags": triage["tags"] if triage else [],
+        "turns": turns,
+    }
 
 
 class CorrectRequest(BaseModel):

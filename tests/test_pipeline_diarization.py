@@ -124,6 +124,19 @@ class PipelineDiarizationTestBase(unittest.TestCase):
         return path
 
 
+class TestShippedConfigDefault(unittest.TestCase):
+    """Change generalized-text-input, task 3.1: diarization is on by default.
+
+    Runs without the optional dependency degrade via the existing
+    TestDiarizationDegradation path; this only pins the shipped default.
+    """
+
+    def test_shipped_config_enables_diarization(self):
+        config_path = Path(__file__).resolve().parents[1] / "config" / "pipeline.yaml"
+        cfg = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        self.assertTrue(cfg["diarization"]["enabled"])
+
+
 class TestDiarizationDegradation(PipelineDiarizationTestBase):
     """Task 5.2: enabled-but-failed detection degrades, never aborts."""
 
@@ -337,7 +350,12 @@ class TestIncrementalTurnArtifacts(PipelineDiarizationTestBase):
         names = sorted(p.name for p in exc.run_dir.iterdir())
         self.assertEqual(
             names,
-            ["01_raw_turns.jsonl", "02_cleaned_turns.json", "diarization.json"],
+            [
+                "01_raw_turns.jsonl",
+                "02_cleaned_turns.json",
+                "diarization.json",
+                "triage.json",
+            ],
         )
         cleaned = json.loads((exc.run_dir / "02_cleaned_turns.json").read_text())
         self.assertEqual([t["text"] for t in cleaned], ["FIRST VOICE", "SECOND VOICE"])

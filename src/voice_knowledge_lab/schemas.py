@@ -84,13 +84,14 @@ class BatchSttResult(BaseModel):
 class Turn(BaseModel):
     """One speaker turn: who spoke, when, and what was said.
 
-    ``start_seconds`` / ``end_seconds`` / ``speaker`` are required: a turn
-    without a time or an attribution is not a valid batch artifact.
+    ``speaker`` is required. ``start_seconds`` / ``end_seconds`` are absolute
+    offsets for audio-derived turns; text-derived turns carry no times and
+    leave them ``None`` (change generalized-text-input).
     """
 
     index: int
-    start_seconds: float
-    end_seconds: float
+    start_seconds: float | None = None
+    end_seconds: float | None = None
     speaker: str
     text: str
 
