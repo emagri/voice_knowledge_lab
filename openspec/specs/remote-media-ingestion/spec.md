@@ -30,13 +30,19 @@ not denoting remote media SHALL be handled as text input (see text-ingestion).
 
 ### Requirement: Audio extraction without system ffmpeg
 For a URL input, the system SHALL extract only the audio stream of the remote
-media and produce a 16 kHz mono MP3 file, without requiring a system ffmpeg
-installation or any other external media tool.
+media and produce an MP3 file, without requiring a system ffmpeg installation
+or any other external media tool. Pipeline resolution (batch and stream)
+SHALL produce a 16 kHz mono MP3. Download mode SHALL produce a 44.1 kHz
+stereo MP3 at 192 kbps, preserving full-band audio for retention.
 
 #### Scenario: Video URL yields an audio-only MP3
 - **WHEN** a video URL whose media streams are split (separate video and
-  audio streams) is resolved
+  audio streams) is resolved for the pipeline
 - **THEN** the system produces a single MP3 containing only the audio, at 16 kHz mono
+
+#### Scenario: Download mode preserves stereo quality
+- **WHEN** the CLI is invoked with a media URL and `--mode download`
+- **THEN** the saved MP3 contains only the audio, at 44.1 kHz stereo and 192 kbps
 
 ### Requirement: Resolution failure is reported, not silent
 If a URL cannot be resolved (unsupported site, network failure, no audio

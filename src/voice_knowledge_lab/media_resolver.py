@@ -1,11 +1,13 @@
-"""Resolve remote media URLs to a local 16 kHz mono MP3.
+"""Resolve remote media URLs to a local MP3.
 
 Batch input can be an ``http(s)`` URL (e.g. a YouTube video). The resolver
 fetches the platform's *native* audio stream with yt-dlp — no postprocessing,
-so no system ffmpeg is needed — then decodes it with PyAV, resamples to
-16 kHz mono, and encodes MP3 via the bundled ``libmp3lame`` encoder
-(video-url-ingestion change). Failures (unsupported site, network error, no
-audio stream) are wrapped in :class:`MediaResolutionError` naming the URL.
+so no system ffmpeg is needed — then decodes it with PyAV, resamples to the
+call site's :class:`AudioTarget` (16 kHz mono for the pipeline, 44.1 kHz
+stereo at 192 kbps for download mode), and encodes MP3 via the bundled
+``libmp3lame`` encoder (video-url-ingestion, download-mode-high-quality-mp3
+changes). Failures (unsupported site, network error, no audio stream) are
+wrapped in :class:`MediaResolutionError` naming the URL.
 """
 
 from __future__ import annotations
@@ -14,8 +16,26 @@ import re
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
-TARGET_SAMPLE_RATE = 16000
+
+class AudioTarget(NamedTuple):
+    """Audio shape for the transcode step: sample rate, channel layout, bitrate.
+
+    ``bit_rate=None`` leaves the encoder (LAME) to pick its default bitrate.
+    """
+
+    sample_rate: int
+    layout: str
+    bit_rate: int | None = None
+
+
+# Speech/ASR-oriented target: the pipeline's 00_audio.mp3 feeds transcription,
+# so this preserves today's 16 kHz mono output (encoder-default bitrate).
+SPEECH_TARGET = AudioTarget(16000, "mono", None)
+# Medium-quality retention target for --mode download: full-band stereo.
+MUSIC_TARGET = AudioTarget(44100, "stereo", 192000)
+
 MAX_TITLE_LENGTH = 80
 
 
@@ -86,8 +106,10 @@ def _download_native_audio(url: str, outdir: Path) -> tuple[Path, dict]:
     return path, info
 
 
-def _transcode_to_mp3(source: Path, destination: Path) -> None:
-    """PyAV: decode ``source``, resample to 16 kHz mono, encode MP3."""
+def _transcode_to_mp3(
+    source: Path, destination: Path, target: AudioTarget = SPEECH_TARGET
+) -> None:
+    """PyAV: decode ``source``, resample to ``target``, encode MP3."""
     import av
     from av.audio.resampler import AudioResampler
 
@@ -96,11 +118,15 @@ def _transcode_to_mp3(source: Path, destination: Path) -> None:
         audio_streams = in_container.streams.audio
         if not audio_streams:
             raise ValueError("no audio stream in downloaded media")
-        resampler = AudioResampler(format="flt", layout="mono", rate=TARGET_SAMPLE_RATE)
+        resampler = AudioResampler(
+            format="flt", layout=target.layout, rate=target.sample_rate
+        )
         out_container = av.open(str(destination), "w")
         try:
-            stream = out_container.add_stream("libmp3lame", rate=TARGET_SAMPLE_RATE)
-            stream.layout = "mono"
+            stream = out_container.add_stream("libmp3lame", rate=target.sample_rate)
+            stream.layout = target.layout
+            if target.bit_rate is not None:
+                stream.bit_rate = target.bit_rate
 
             def _flush_frames(frames):
                 for frame in frames:
@@ -119,8 +145,13 @@ def _transcode_to_mp3(source: Path, destination: Path) -> None:
         in_container.close()
 
 
-def resolve_media_to_mp3(url: str, destination: str | Path) -> ResolvedMedia:
-    """Resolve ``url`` to a 16 kHz mono MP3 written at ``destination``.
+def resolve_media_to_mp3(
+    url: str, destination: str | Path, target: AudioTarget = SPEECH_TARGET
+) -> ResolvedMedia:
+    """Resolve ``url`` to an MP3 at ``target`` written at ``destination``.
+
+    Defaults to :data:`SPEECH_TARGET` (16 kHz mono, encoder-default bitrate);
+    download mode passes :data:`MUSIC_TARGET` (44.1 kHz stereo, 192 kbps).
 
     Raises :class:`MediaResolutionError` (naming the URL) on any failure.
     """
@@ -130,7 +161,7 @@ def resolve_media_to_mp3(url: str, destination: str | Path) -> ResolvedMedia:
         try:
             source, info = _download_native_audio(url, Path(tmp))
             title = str(info.get("title") or source.stem)
-            _transcode_to_mp3(source, destination)
+            _transcode_to_mp3(source, destination, target)
         except MediaResolutionError:
             raise
         except Exception as exc:  # noqa: BLE001 - wrapped with URL context

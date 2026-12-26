@@ -21,7 +21,7 @@ URL = "https://example.com/watch?v=1"
 
 
 def fake_resolver(content=b"mp3-bytes", title="My Clip"):
-    def resolve(url, destination):
+    def resolve(url, destination, target=None):
         Path(destination).write_bytes(content)
         return ResolvedMedia(path=Path(destination), title=title)
 

@@ -4,7 +4,12 @@ import sys
 import tempfile
 from pathlib import Path
 
-from .media_resolver import default_download_path, is_url, resolve_media_to_mp3
+from .media_resolver import (
+    MUSIC_TARGET,
+    default_download_path,
+    is_url,
+    resolve_media_to_mp3,
+)
 from .pipeline import load_config, run_first_three_steps
 from .schemas import PipelineStepError
 from .speaker_overrides import CorrectionError, apply_corrections
@@ -191,7 +196,9 @@ def main() -> None:
         )
         try:
             with tempfile.TemporaryDirectory(prefix="vkl_dl_") as tmp:
-                resolved = resolve_media_to_mp3(args.audio, Path(tmp) / "download.mp3")
+                resolved = resolve_media_to_mp3(
+                    args.audio, Path(tmp) / "download.mp3", target=MUSIC_TARGET
+                )
                 if args.output is not None:
                     destination = Path(args.output)
                     destination.parent.mkdir(parents=True, exist_ok=True)

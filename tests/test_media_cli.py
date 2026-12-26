@@ -13,25 +13,59 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+import av
 import yaml
 
 from voice_knowledge_lab import cli
-from voice_knowledge_lab.media_resolver import MediaResolutionError, ResolvedMedia
+from voice_knowledge_lab.media_resolver import (
+    MUSIC_TARGET,
+    MediaResolutionError,
+    ResolvedMedia,
+)
 from voice_knowledge_lab.schemas import PipelineStepError
 
 URL = "https://example.com/watch?v=1"
 
 
 def fake_resolver(content=b"mp3-bytes", title="My Clip"):
-    def resolve(url, destination):
+    def resolve(url, destination, target=None):
         Path(destination).write_bytes(content)
         return ResolvedMedia(path=Path(destination), title=title)
 
     return resolve
 
 
-def failing_resolver(url, destination):
+def failing_resolver(url, destination, target=None):
     raise MediaResolutionError(url, OSError("network is down"))
+
+
+def _encode_silent_mp3(path: Path, target) -> None:
+    """Write a real silent MP3 at ``target`` — what the real resolver produces."""
+    import numpy as np
+
+    channels = av.AudioLayout(target.layout).nb_channels
+    container = av.open(str(path), "w")
+    try:
+        stream = container.add_stream("libmp3lame", rate=target.sample_rate)
+        stream.layout = target.layout
+        if target.bit_rate is not None:
+            stream.bit_rate = target.bit_rate
+        pts = 0
+        for _ in range(3):
+            frame = av.AudioFrame.from_ndarray(
+                np.zeros((channels, 1024), dtype="float32"),
+                format="fltp",
+                layout=target.layout,
+            )
+            frame.sample_rate = target.sample_rate
+            frame.pts = pts
+            pts += 1024
+            for packet in stream.encode(frame):
+                container.mux(packet)
+        for packet in stream.encode(None):
+            container.mux(packet)
+    finally:
+        container.close()
 
 
 class CliMediaTest(unittest.TestCase):
@@ -75,6 +109,31 @@ class CliMediaTest(unittest.TestCase):
         self.assertIn(str(saved), out)
         # No run directory and no pipeline steps: runs_dir was never created.
         self.assertFalse(self.runs_dir.exists())
+
+    def test_download_mode_resolves_at_music_target(self):
+        # The fake resolver honours the requested target by encoding a real
+        # silent MP3, so probing the saved file verifies the CLI wiring: if
+        # download mode regressed to SPEECH_TARGET, the probe below fails.
+        seen = {}
+
+        def resolve(url, destination, target=None):
+            seen["target"] = target
+            _encode_silent_mp3(Path(destination), target)
+            return ResolvedMedia(path=Path(destination), title="My Clip")
+
+        with mock.patch.object(cli, "resolve_media_to_mp3", resolve):
+            code, _, _ = self.run_cli(URL, "--mode", "download")
+        self.assertEqual(code, 0)
+        self.assertEqual(seen["target"], MUSIC_TARGET)
+        saved = self.downloads_dir / "My_Clip.mp3"
+        container = av.open(str(saved))
+        try:
+            stream = container.streams.audio[0]
+            self.assertEqual(stream.codec_context.sample_rate, 44100)
+            self.assertEqual(stream.layout.name, "stereo")
+            self.assertEqual(stream.codec_context.bit_rate, 192000)
+        finally:
+            container.close()
 
     def test_download_only_collision_gets_numeric_suffix(self):
         self.downloads_dir.mkdir(parents=True)

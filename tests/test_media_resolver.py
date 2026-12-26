@@ -16,6 +16,7 @@ import av
 import yt_dlp
 
 from voice_knowledge_lab.media_resolver import (
+    MUSIC_TARGET,
     MediaResolutionError,
     ResolvedMedia,
     default_download_path,
@@ -122,6 +123,24 @@ class ResolveTest(unittest.TestCase):
             stream = container.streams.audio[0]
             self.assertEqual(stream.codec_context.sample_rate, 16000)
             self.assertEqual(stream.layout.name, "mono")
+        finally:
+            container.close()
+
+    def test_resolve_music_target_writes_44k_stereo_192k_mp3(self):
+        # Same stereo WAV fixture as above, resolved with the download-mode target.
+        FakeYoutubeDL.downloads = []
+        with mock.patch.object(yt_dlp, "YoutubeDL", FakeYoutubeDL):
+            resolved = resolve_media_to_mp3(
+                "https://example.com/watch?v=1", self.dest, target=MUSIC_TARGET
+            )
+        self.assertEqual(resolved.path, self.dest)
+        # The output probes as 44100 Hz, stereo, 192000 bps (download-mode-high-quality-mp3).
+        container = av.open(str(self.dest))
+        try:
+            stream = container.streams.audio[0]
+            self.assertEqual(stream.codec_context.sample_rate, 44100)
+            self.assertEqual(stream.layout.name, "stereo")
+            self.assertEqual(stream.codec_context.bit_rate, 192000)
         finally:
             container.close()
 
