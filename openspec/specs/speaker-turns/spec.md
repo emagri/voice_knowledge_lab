@@ -11,10 +11,11 @@ afterwards without re-running inference.
 ### Requirement: Recording is segmented into turns
 
 The system SHALL segment a batch recording into an ordered list of turns, each carrying an
-index, a start time, an end time, a speaker label, and text. Turn boundaries SHALL fall at
-silences rather than mid-utterance. The output format SHALL be the same regardless of
-whether speaker detection is enabled, so a single-speaker recording and a multi-speaker
-meeting produce structurally identical output.
+index, a speaker label, and text; audio-derived turns additionally carry a start time and
+an end time, while text-derived turns carry no times. Turn boundaries SHALL fall at
+silences rather than mid-utterance for audio input. The output format SHALL be the same
+regardless of whether speaker detection is enabled, so a single-speaker recording and a
+multi-speaker meeting produce structurally identical output.
 
 #### Scenario: Multi-speaker meeting produces multiple turns
 
@@ -48,6 +49,12 @@ meeting produce structurally identical output.
   two longer spans
 - **THEN** the transcription segment is not split at that point, because the short span is
   treated as detector noise rather than a speaker change
+
+#### Scenario: Text-derived turns carry no times
+
+- **WHEN** turns are produced from a text input rather than audio
+- **THEN** the turns carry index, speaker label, and text with no start or end time, and
+  they are valid batch artifacts
 
 ### Requirement: Speaker labels are derived from voice when detection is enabled
 
