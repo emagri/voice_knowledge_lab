@@ -3,16 +3,21 @@
 Pipeline for transcribing, cleaning, and summarizing audio — and for parsing
 already-written text — with local models.
 
-Two modes:
+Three ingestion modes, selected explicitly with `--mode`:
 
-- **Batch**: run the full STT → Clean → Summarize pipeline on a recorded file or a media URL (e.g. YouTube), or parse a text file / web page / subtitle file straight into speaker turns and clean + summarize them.
-- **Streaming**: ingest a live audio stream (or real-time file replay), producing a raw transcript in near-real time while transcription-free cleaning catches up afterwards.
+- **Batch** (`--mode batch`, the default): run the full STT → Clean → Summarize pipeline on a recorded file or a media URL (e.g. YouTube), or parse a text file / web page / subtitle file straight into speaker turns and clean + summarize them.
+- **Streaming** (`--mode stream`): ingest a live audio stream (or real-time file replay), producing a raw transcript in near-real time while transcription-free cleaning catches up afterwards.
+- **Download** (`--mode download`): resolve a URL to a local MP3 and stop — no run directory, no pipeline. The escape hatch when a media URL is music, not speech.
+
+Each mode requires exactly the input it uses and rejects options that do not
+apply to it (no silent ignoring): batch takes a file/text/URL input; stream
+takes none (the source comes from the configuration); download takes a URL.
 
 Every batch input is **triaged** first: the program detects whether it is text
 or media and prints tags such as `[triage] input:text format:srt` or
 `[triage] input:media source:url`. The tags are persisted as `triage.json` in
 the run directory. Media inputs are always assumed to contain speech; for a
-music URL, use `--download-only` to save the MP3 and stop.
+music URL, use `--mode download` to save the MP3 and stop.
 
 ## Prerequisites
 
@@ -108,12 +113,15 @@ uv run voice-knowledge-lab "https://www.youtube.com/watch?v=..." --config config
 uv run voice-knowledge-lab data/samples/interview.srt --config config/pipeline.yaml
 uv run voice-knowledge-lab "https://example.com/article" --config config/pipeline.yaml
 
-# Download-only: save just the MP3 (data/downloads/<title>.mp3), no pipeline
-# (the escape hatch when a media URL is music, not speech)
-uv run voice-knowledge-lab "https://www.youtube.com/watch?v=..." --download-only
+# Download mode: save just the MP3 (data/downloads/<title>.mp3), no pipeline
+uv run voice-knowledge-lab "https://www.youtube.com/watch?v=..." --mode download
 
 # Streaming mode: live ingestion with real-time file replay as the source
-uv run voice-knowledge-lab --stream --config config/pipeline.yaml
+uv run voice-knowledge-lab --mode stream --config config/pipeline.yaml
+
+# Batch mode with an Italian summary (transcription/cleaning stay in the
+# original language)
+uv run voice-knowledge-lab data/samples/interview.srt --target-language it
 ```
 
 URL inputs are resolved by yt-dlp, which fetches the platform's native audio
@@ -125,24 +133,32 @@ URL stops resolving, upgrade yt-dlp: `uv lock --upgrade-package yt-dlp && uv syn
 
 Options:
 
-| Option | Description |
-|---|---|
-| `audio` | Input file — audio (`.wav`, `.mp3`, `.m4a`, …) or text (`.txt`, `.srt`, `.vtt`, `.md`) — or an `http(s)` URL (media or text); required unless `--stream` |
-| `--config` | Path to YAML config (default `config/pipeline.yaml`) |
-| `--language` | Optional language code (e.g. `en`, `it`) |
-| `--roster` | Optional JSON roster naming the participants (see below) |
-| `--download-only` | Resolve a URL input to a local MP3 and stop (no run directory, no pipeline); URL inputs only |
-| `--output PATH` | Destination MP3 path for `--download-only` (default: `output.downloads_dir` from the config, `data/downloads`, filename derived from the media title) |
-| `--stream` | Run the streaming pipeline (uses the `source`, `chunking`, `pipeline` config sections) |
-| `--correct-run` | Apply speaker corrections to an existing run directory (no model calls) |
-| `--merge OLD=CANONICAL` | A speaker correction for `--correct-run`; repeatable |
+| Option | Description | Modes |
+|---|---|---|
+| `audio` | Input file — audio (`.wav`, `.mp3`, `.m4a`, …) or text (`.txt`, `.srt`, `.vtt`, `.md`) — or an `http(s)` URL (media or text); required for batch, URL-only for download, rejected for stream | batch, download |
+| `--config` | Path to YAML config (default `config/pipeline.yaml`) | all |
+| `--mode` | Ingestion mode: `batch` (default), `stream`, or `download` | all |
+| `--language` | Optional language code hint for the transcriber (e.g. `en`, `it`) | batch, stream |
+| `--roster` | Optional JSON roster naming the participants (see below) | batch |
+| `--target-language` | Language of the summary (`en`, `it`; default `en`); transcription and cleaning stay in the input's original language | batch |
+| `--output PATH` | Destination MP3 path for `--mode download` (default: `output.downloads_dir` from the config, `data/downloads`, filename derived from the media title) | download |
+| `--correct-run` | Apply speaker corrections to an existing run directory (no model calls) | — |
+| `--merge OLD=CANONICAL` | A speaker correction for `--correct-run`; repeatable | — |
+
+Inapplicable options are rejected with a clear error (exit code 2), never
+silently ignored. `--correct-run`/`--merge` operate on an existing run
+directory, outside the mode system.
 
 The streaming source is configured in `config/pipeline.yaml` under `source.type`
 (`file_replay` for testing, `network_stream` for live audio).
 
 ## Output
 
-Each run writes to a timestamped directory under `data/runs/`:
+Each run writes to a timestamped directory under `data/runs/` whose name
+carries the ingestion mode: `<timestamp>_batch` for batch runs and
+`<timestamp>_stream` for stream runs. The mode is also recorded in the run
+summary (`mode` key in `run_summary.json` / `stream_summary.json`). Download
+mode creates no run directory.
 
 - Batch (turn-grained):
 
@@ -155,7 +171,7 @@ Each run writes to a timestamped directory under `data/runs/`:
   | `03_summary.md` | Markdown | when summarization completes |
   | `diarization.json` | raw speaker spans + detected label count | after the diarization step (empty spans when detection is off/unavailable) |
   | `speaker_overrides.json` | `{old_speaker: canonical_speaker}` | only after a correction is applied (see below) |
-  | `run_summary.json` | run output incl. `speaker_attribution` (label→name mapping, detection status) | at the end |
+  | `run_summary.json` | run output incl. `mode` (`batch`), `speaker_attribution` (label→name mapping, detection status) | at the end |
   | `triage.json` | `{kind, tags}` — the detected input type (e.g. `["input:text", "format:srt"]`) | right after triage, before any pipeline step |
 
   Artifacts are written **incrementally**: the run directory is created at start and each
@@ -163,7 +179,7 @@ Each run writes to a timestamped directory under `data/runs/`:
   earlier work. When a step fails, the CLI prints the failing step (and chunk, when the
   input was chunked) plus the run directory holding any partial artifacts, and exits non-zero.
 - Streaming: `raw_transcript.jsonl` (+ `.txt`), `cleaned_transcript.jsonl` (+ `.txt`),
-  `lag_metrics.jsonl`, `stream_summary.json` (unchanged by the turn work).
+  `lag_metrics.jsonl`, `stream_summary.json` (records `mode: stream`).
 
 ## Speaker turns (batch)
 

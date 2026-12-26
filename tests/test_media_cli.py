@@ -1,7 +1,9 @@
-"""CLI-level tests for URL input, --download-only and --output (task 3.2/3.3).
+"""CLI-level tests for URL input, download mode and --output (task 3.2/3.3).
 
 The resolver and the batch pipeline are faked; no network or models are
 touched. Config points at temporary directories.
+Download-only behavior is now exposed through ``--mode download``
+(change rationalize-modes-and-target-language).
 """
 
 import io
@@ -65,7 +67,7 @@ class CliMediaTest(unittest.TestCase):
 
     def test_download_only_saves_title_named_mp3(self):
         with mock.patch.object(cli, "resolve_media_to_mp3", fake_resolver()):
-            code, out, _ = self.run_cli(URL, "--download-only")
+            code, out, _ = self.run_cli(URL, "--mode", "download")
         self.assertEqual(code, 0)
         saved = self.downloads_dir / "My_Clip.mp3"
         self.assertTrue(saved.exists())
@@ -78,34 +80,34 @@ class CliMediaTest(unittest.TestCase):
         self.downloads_dir.mkdir(parents=True)
         (self.downloads_dir / "My_Clip.mp3").write_bytes(b"old")
         with mock.patch.object(cli, "resolve_media_to_mp3", fake_resolver(content=b"new")):
-            code, _, _ = self.run_cli(URL, "--download-only")
+            code, _, _ = self.run_cli(URL, "--mode", "download")
         self.assertEqual(code, 0)
         self.assertEqual((self.downloads_dir / "My_Clip_1.mp3").read_bytes(), b"new")
 
     def test_download_only_output_override(self):
         target = Path(self.tmp.name) / "elsewhere" / "song.mp3"
         with mock.patch.object(cli, "resolve_media_to_mp3", fake_resolver()):
-            code, out, _ = self.run_cli(URL, "--download-only", "--output", str(target))
+            code, out, _ = self.run_cli(URL, "--mode", "download", "--output", str(target))
         self.assertEqual(code, 0)
         self.assertTrue(target.exists())
         self.assertIn(str(target), out)
 
-    def test_download_only_with_local_file_is_rejected(self):
+    def test_download_with_local_file_is_rejected(self):
         resolver = mock.Mock()
         with mock.patch.object(cli, "resolve_media_to_mp3", resolver):
-            code, _, err = self.run_cli("some_local_file.mp3", "--download-only")
+            code, _, err = self.run_cli("some_local_file.mp3", "--mode", "download")
         self.assertEqual(code, 2)
-        self.assertIn("--download-only applies to URL inputs only", err)
+        self.assertIn("--mode download applies to URL inputs only", err)
         resolver.assert_not_called()
 
-    def test_output_without_download_only_is_rejected(self):
+    def test_output_outside_download_mode_is_rejected(self):
         code, _, err = self.run_cli(URL, "--output", "/tmp/x.mp3")
         self.assertEqual(code, 2)
-        self.assertIn("--output requires --download-only", err)
+        self.assertIn("--output does not apply to --mode batch", err)
 
     def test_download_only_failure_exits_nonzero(self):
         with mock.patch.object(cli, "resolve_media_to_mp3", failing_resolver):
-            code, _, err = self.run_cli(URL, "--download-only")
+            code, _, err = self.run_cli(URL, "--mode", "download")
         self.assertEqual(code, 1)
         self.assertIn(URL, err)
         self.assertIn("network is down", err)

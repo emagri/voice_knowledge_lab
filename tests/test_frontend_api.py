@@ -221,6 +221,64 @@ class LaunchStatusTest(unittest.TestCase):
         self.assertIn("notes.srt", command)
         wait_status(self.client, lambda b: not b["active"] and b["exit_code"] is not None)
 
+    def test_argv_batch_mode_includes_only_relevant_flags(self):
+        """rationalize-modes-and-target-language task 4.1: argv built from
+        the mode table — batch gets input, language, roster, target language."""
+        resp = self.client.post(
+            "/api/runs",
+            json={
+                "mode": "batch",
+                "input": "x.wav",
+                "language": "it",
+                "roster": "r.json",
+                "target_language": "it",
+            },
+        )
+        self.assertEqual(resp.status_code, 202)
+        command = resp.json()["command"]
+        self.assertEqual(command[command.index("--mode") + 1], "batch")
+        self.assertIn("x.wav", command)
+        self.assertEqual(command[command.index("--language") + 1], "it")
+        self.assertEqual(command[command.index("--roster") + 1], "r.json")
+        self.assertEqual(command[command.index("--target-language") + 1], "it")
+        self.assertNotIn("--output", command)
+        wait_status(self.client, lambda b: not b["active"] and b["exit_code"] is not None)
+
+    def test_argv_stream_mode_omits_input_and_inapplicable_flags(self):
+        resp = self.client.post("/api/runs", json={"mode": "stream", "language": "it"})
+        self.assertEqual(resp.status_code, 202)
+        command = resp.json()["command"]
+        self.assertEqual(command[command.index("--mode") + 1], "stream")
+        self.assertEqual(command[command.index("--language") + 1], "it")
+        self.assertNotIn("--roster", command)
+        self.assertNotIn("--target-language", command)
+        self.assertNotIn("--output", command)
+        wait_status(self.client, lambda b: not b["active"] and b["exit_code"] is not None)
+
+    def test_argv_download_mode(self):
+        url = "https://example.com/watch?v=1"
+        resp = self.client.post(
+            "/api/runs",
+            json={"mode": "download", "input": url, "output": "/tmp/x.mp3"},
+        )
+        self.assertEqual(resp.status_code, 202)
+        command = resp.json()["command"]
+        self.assertEqual(command[command.index("--mode") + 1], "download")
+        self.assertIn(url, command)
+        self.assertEqual(command[command.index("--output") + 1], "/tmp/x.mp3")
+        self.assertNotIn("--language", command)
+        self.assertNotIn("--roster", command)
+        self.assertNotIn("--target-language", command)
+        wait_status(self.client, lambda b: not b["active"] and b["exit_code"] is not None)
+
+    def test_stream_with_input_rejected(self):
+        resp = self.client.post("/api/runs", json={"mode": "stream", "input": "x.wav"})
+        self.assertEqual(resp.status_code, 400)
+
+    def test_batch_without_input_rejected(self):
+        resp = self.client.post("/api/runs", json={"mode": "batch"})
+        self.assertEqual(resp.status_code, 400)
+
 
 @unittest.skipUnless(FASTAPI_AVAILABLE, "frontend extra not installed")
 class CorrectApiTest(unittest.TestCase):

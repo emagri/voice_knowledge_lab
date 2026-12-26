@@ -48,13 +48,25 @@ class TextSummarizer:
         model: str,
         temperature: float = 0.3,
         max_chunk_tokens: int = 2000,
+        target_language: str | None = None,
     ) -> None:
         self.client = client
         self.model = model
         self.temperature = temperature
         self.max_chunk_tokens = max_chunk_tokens
+        # Language of the summary (change rationalize-modes-and-target-language).
+        # Transcription and cleaning stay in the input's original language;
+        # quoted transcript text must remain in its original language too.
+        self.target_language = target_language or "en"
+
+    def _language_instruction(self) -> str:
+        return (
+            f" Write the summary in {self.target_language}."
+            " Keep quoted transcript text in the original language."
+        )
 
     def _call(self, system_prompt: str, user_prompt: str, step_name: str = "summarizer") -> str:
+        system_prompt = system_prompt + self._language_instruction()
         result = self.client.chat(
             step_name=step_name,
             model=self.model,

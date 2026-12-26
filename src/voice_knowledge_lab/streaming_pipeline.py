@@ -325,6 +325,8 @@ class StreamingPipeline:
 
     def _write_final_artifacts(self, elapsed: float) -> dict[str, Any]:
         summary: dict[str, Any] = {
+            # Ingestion mode (change rationalize-modes-and-target-language).
+            "mode": "stream",
             "source": getattr(self.source, "location", None),
             "wall_clock_seconds": round(elapsed, 2),
             "lag": self.lag_report(),

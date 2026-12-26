@@ -54,14 +54,40 @@ document.querySelectorAll(".tab").forEach((btn) => {
 // Launch + status
 // ---------------------------------------------------------------------------
 
+// Per-mode control visibility (change rationalize-modes-and-target-language):
+// each mode shows exactly the controls it uses; hidden controls are never
+// sent to the server.
+const MODE_CONTROLS = {
+  batch: { input: true, language: true, roster: true, target_language: true, output: false },
+  stream: { input: false, language: true, roster: false, target_language: false, output: false },
+  download: { input: true, language: false, roster: false, target_language: false, output: true },
+};
+
+function applyModeVisibility() {
+  const visible = MODE_CONTROLS[$("launch-mode").value];
+  $("ctl-input").hidden = !visible.input;
+  $("launch-input").required = visible.input;
+  $("ctl-language").hidden = !visible.language;
+  $("ctl-roster").hidden = !visible.roster;
+  $("ctl-target-language").hidden = !visible.target_language;
+  $("ctl-output").hidden = !visible.output;
+}
+
+$("launch-mode").addEventListener("change", applyModeVisibility);
+applyModeVisibility();
+
 $("launch-form").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   $("launch-error").hidden = true;
+  const mode = $("launch-mode").value;
+  const visible = MODE_CONTROLS[mode];
   const payload = {
-    input: $("launch-input").value.trim(),
-    language: $("launch-language").value.trim() || null,
-    roster: $("launch-roster").value.trim() || null,
-    stream: $("launch-stream").checked,
+    mode,
+    input: visible.input ? $("launch-input").value.trim() || null : null,
+    language: visible.language ? $("launch-language").value.trim() || null : null,
+    roster: visible.roster ? $("launch-roster").value.trim() || null : null,
+    target_language: visible.target_language ? $("launch-target-language").value : null,
+    output: visible.output ? $("launch-output").value.trim() || null : null,
   };
   try {
     await api("/api/runs", {

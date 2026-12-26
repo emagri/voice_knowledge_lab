@@ -193,6 +193,38 @@ class TestChunkedSummarizer(unittest.TestCase):
         self.assertEqual(ctx.exception.step_name, "summarizer")
 
 
+class TestTargetLanguage(unittest.TestCase):
+    """Change rationalize-modes-and-target-language, task 3.1: the target
+    language instruction reaches the summarizer request; it defaults to en."""
+
+    def test_default_target_is_en(self):
+        client = FakeClient()
+        summarizer = TextSummarizer(client, model="m")
+        summarizer.summarize("Some cleaned text. More text.")
+        self.assertEqual(len(client.calls), 1)
+        self.assertIn("Write the summary in en.", client.calls[0]["system_prompt"])
+        self.assertIn(
+            "Keep quoted transcript text in the original language.",
+            client.calls[0]["system_prompt"],
+        )
+
+    def test_explicit_target_language_reaches_request(self):
+        client = FakeClient()
+        summarizer = TextSummarizer(client, model="m", target_language="it")
+        summarizer.summarize("Some cleaned text. More text.")
+        self.assertIn("Write the summary in it.", client.calls[0]["system_prompt"])
+
+    def test_instruction_present_on_map_and_reduce_paths(self):
+        client = FakeClient()
+        summarizer = TextSummarizer(
+            client, model="m", target_language="it", max_chunk_tokens=50
+        )
+        summarizer.summarize(make_text(40))
+        self.assertGreater(len(client.calls), 2)  # map calls + a reduce call
+        for call in client.calls:
+            self.assertIn("Write the summary in it.", call["system_prompt"])
+
+
 class TestChunkTurns(unittest.TestCase):
     """Task 7.1: whole turns grouped within the token budget; never split."""
 

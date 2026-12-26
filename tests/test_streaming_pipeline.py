@@ -190,6 +190,9 @@ class TestFrameFlowThroughAllStages(PipelineFixture):
         self.assertEqual(summary["cleaned_segment_count"], len(cleaned))
         self.assertIsNone(summary["errors"]["stt"])
         self.assertIsNone(summary["errors"]["cleaner"])
+        # The summary records the ingestion mode (change
+        # rationalize-modes-and-target-language).
+        self.assertEqual(summary["mode"], "stream")
 
 
 class TestBackpressureDegradation(PipelineFixture):
@@ -285,6 +288,7 @@ class TestLagMetrics(PipelineFixture):
         summary = json.loads((self.run_dir / "stream_summary.json").read_text())
         self.assertIn("lag", summary)
         self.assertGreater(summary["lag"]["stream_time_seconds"], 0)
+        self.assertEqual(summary["mode"], "stream")
 
 
 class TestGracefulShutdown(PipelineFixture):
@@ -336,9 +340,10 @@ class TestGracefulShutdown(PipelineFixture):
 
 
 class TestStreamCliFlag(unittest.TestCase):
-    """Task 6.5: CLI exposes the streaming pipeline via --stream."""
+    """CLI exposes the streaming pipeline via --mode stream
+    (change rationalize-modes-and-target-language; formerly --stream)."""
 
-    def test_stream_flag_routes_to_streaming_pipeline(self):
+    def test_stream_mode_routes_to_streaming_pipeline(self):
         fake_summary = {"lag": {"stream_time_seconds": 1.0,
                                 "chunker": {"lag_seconds": 0.0},
                                 "stt": {"lag_seconds": 0.5},
@@ -349,13 +354,13 @@ class TestStreamCliFlag(unittest.TestCase):
         ) as run_streaming:
             with mock.patch.object(
                 sys, "argv",
-                ["voice-knowledge-lab", "--stream", "--config", "custom.yaml",
+                ["voice-knowledge-lab", "--mode", "stream", "--config", "custom.yaml",
                  "--language", "it"],
             ):
                 cli_main()
         run_streaming.assert_called_once_with(config_path="custom.yaml", language="it")
 
-    def test_audio_still_required_without_stream(self):
+    def test_audio_still_required_in_batch_mode(self):
         with mock.patch.object(sys, "argv", ["voice-knowledge-lab"]):
             with self.assertRaises(SystemExit):
                 cli_main()

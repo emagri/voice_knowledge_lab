@@ -9,6 +9,11 @@
 
 * { box-sizing: border-box; }
 
+/* Labels have an author display rule, so the UA [hidden] rule alone would
+   not hide them; make the attribute authoritative (launch form mode
+   visibility). */
+[hidden] { display: none; }
+
 body {
   margin: 0;
   font-family: system-ui, sans-serif;

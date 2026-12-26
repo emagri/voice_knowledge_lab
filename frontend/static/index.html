@@ -22,16 +22,31 @@
     <section id="tab-launch" class="tab-panel active">
       <h2>Launch a run</h2>
       <form id="launch-form">
-        <label>Input (audio/video/text file, or URL)
+        <label>Mode
+          <select id="launch-mode">
+            <option value="batch">Process fixed input</option>
+            <option value="stream">Process stream</option>
+            <option value="download">Download audio file</option>
+          </select>
+        </label>
+        <label id="ctl-input">Input (audio/video/text file, or URL)
           <input type="text" id="launch-input" required>
         </label>
-        <label>Language (optional)
+        <label id="ctl-language">Transcription language (optional)
           <input type="text" id="launch-language" placeholder="e.g. en, it">
         </label>
-        <label>Roster (optional JSON)
+        <label id="ctl-roster">Roster (optional JSON)
           <input type="text" id="launch-roster" placeholder='{"names": ["Alice", "Bob"]}'>
         </label>
-        <label class="inline"><input type="checkbox" id="launch-stream"> Streaming mode</label>
+        <label id="ctl-target-language">Target language (summary)
+          <select id="launch-target-language">
+            <option value="en" selected>EN</option>
+            <option value="it">IT</option>
+          </select>
+        </label>
+        <label id="ctl-output">Output path (optional)
+          <input type="text" id="launch-output" placeholder="default: data/downloads/&lt;title&gt;.mp3">
+        </label>
         <button type="submit" class="primary">Run</button>
       </form>
       <div id="launch-error" class="error" hidden></div>

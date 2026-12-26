@@ -146,6 +146,9 @@ class SpeakerAttribution(BaseModel):
 
 class PipelineRunOutput(BaseModel):
     audio_path: str
+    # Ingestion mode (change rationalize-modes-and-target-language): always
+    # "batch" for the batch pipeline; recorded in run_summary.json.
+    mode: str = "batch"
     # Input provenance (change video-url-ingestion): "url" when the batch
     # input was a remote media URL resolved to 00_audio.mp3 first, "file"
     # for a local path (no resolution step, audio_path is the input as given).

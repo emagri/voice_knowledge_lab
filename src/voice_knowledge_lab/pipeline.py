@@ -137,8 +137,13 @@ def _build_text_turns(
 
 
 def _new_run_dir(runs_root: Path) -> Path:
-    """Create a fresh timestamped run directory (suffix on same-second collision)."""
-    base = datetime.now().strftime("%Y%m%d_%H%M%S")
+    """Create a fresh timestamped run directory (suffix on same-second collision).
+
+    The name carries the ingestion mode (``_batch``, change
+    rationalize-modes-and-target-language); the collision suffix keeps the
+    mode suffix intact.
+    """
+    base = datetime.now().strftime("%Y%m%d_%H%M%S") + "_batch"
     run_dir = runs_root / base
     suffix = 1
     while run_dir.exists():
@@ -153,6 +158,7 @@ def run_first_three_steps(
     config_path: str | Path = "config/pipeline.yaml",
     language: str | None = None,
     roster_path: str | Path | None = None,
+    target_language: str | None = None,
 ) -> tuple[PipelineRunOutput, Path]:
     cfg = load_config(config_path)
 
@@ -339,13 +345,15 @@ def run_first_three_steps(
         ) from exc
     _persist_cleaned(clean_res.turns)
 
-    # --- Step 5: summarization (receives text, as before) ---
+    # --- Step 5: summarization (receives text, as before; the target
+    # language steers the summary only, never transcription/cleaning) ---
     sum_cfg = steps_cfg["summarizer"]
     summarizer = TextSummarizer(
         client=_build_client(llm_cfg, sum_cfg),
         model=sum_cfg["model"],
         temperature=sum_cfg.get("temperature", 0.4),
         max_chunk_tokens=max_chunk_tokens,
+        target_language=target_language,
     )
     cleaned_text = " ".join(turn.text for turn in clean_res.turns)
     try:

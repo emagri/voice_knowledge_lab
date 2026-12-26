@@ -93,10 +93,46 @@ def health() -> dict:
 
 
 class LaunchRequest(BaseModel):
-    input: str
+    mode: str = "batch"
+    input: str | None = None
     language: str | None = None
     roster: str | None = None
-    stream: bool = False
+    target_language: str | None = None
+    output: str | None = None
+
+
+# Per-mode CLI argv construction (change rationalize-modes-and-target-language):
+# each mode gets its input and only the options that apply to it.
+MODES = ("batch", "stream", "download")
+
+
+def _build_cmd(req: LaunchRequest) -> list[str]:
+    if req.mode not in MODES:
+        raise HTTPException(status_code=400, detail=f"Unknown mode: {req.mode}")
+    cmd = list(CLI_ENTRY)
+    if req.mode == "stream":
+        if req.input:
+            raise HTTPException(status_code=400, detail="Stream mode takes no input")
+        cmd += ["--mode", "stream"]
+        if req.language:
+            cmd += ["--language", req.language]
+        return cmd
+    if not req.input:
+        raise HTTPException(status_code=400, detail=f"{req.mode} mode requires an input")
+    if req.mode == "download":
+        cmd += ["--mode", "download", req.input]
+        if req.output:
+            cmd += ["--output", req.output]
+        return cmd
+    # batch
+    cmd += ["--mode", "batch", req.input]
+    if req.language:
+        cmd += ["--language", req.language]
+    if req.roster:
+        cmd += ["--roster", req.roster]
+    if req.target_language:
+        cmd += ["--target-language", req.target_language]
+    return cmd
 
 
 @app.post("/api/runs")
@@ -105,15 +141,7 @@ def launch_run(req: LaunchRequest) -> JSONResponse:
         if _state.process is not None and _state.process.poll() is None:
             raise HTTPException(status_code=409, detail="A run is already active")
         RUNS_DIR.mkdir(parents=True, exist_ok=True)
-        cmd = list(CLI_ENTRY)
-        if req.stream:
-            cmd.append("--stream")
-        else:
-            cmd.append(req.input)
-            if req.language:
-                cmd += ["--language", req.language]
-            if req.roster:
-                cmd += ["--roster", req.roster]
+        cmd = _build_cmd(req)
         proc = subprocess.Popen(
             cmd,
             cwd=PROJECT_ROOT,
@@ -128,7 +156,7 @@ def launch_run(req: LaunchRequest) -> JSONResponse:
         _state.started_at = time.time()
         _state.finished_at = None
         _state.exit_code = None
-        _state.source_url = req.input if not req.stream else None
+        _state.source_url = req.input if req.mode != "stream" else None
         threading.Thread(target=_reader_loop, args=(proc,), daemon=True).start()
     return JSONResponse({"started": True, "command": cmd}, status_code=202)
 

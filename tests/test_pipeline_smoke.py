@@ -10,14 +10,16 @@ and VAD are faked too, so no real models or network are touched.
 import json
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
 import numpy as np
 import yaml
 
+from voice_knowledge_lab import pipeline as pipeline_module
 from voice_knowledge_lab import stt as stt_module
-from voice_knowledge_lab.pipeline import run_first_three_steps
+from voice_knowledge_lab.pipeline import _new_run_dir, run_first_three_steps
 from voice_knowledge_lab.schemas import StepResult
 
 SR = 16000
@@ -132,6 +134,89 @@ class PipelineSmokeTest(unittest.TestCase):
             sorted(result.timings_seconds), ["cleaner", "stt", "summarizer"]
         )
         self.assertEqual(result.speaker_attribution.detection_status, "disabled")
+        # The run directory carries the mode suffix and run_summary.json
+        # records the mode (change rationalize-modes-and-target-language).
+        self.assertTrue(run_dir.name.endswith("_batch"))
+        summary = json.loads((run_dir / "run_summary.json").read_text())
+        self.assertEqual(summary["mode"], "batch")
+
+
+class RunDirNamingTest(unittest.TestCase):
+    """Task 2.1: run directory names carry the mode suffix; collisions keep it."""
+
+    def test_run_dir_name_carries_batch_suffix(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = _new_run_dir(Path(tmp))
+            self.assertTrue(run_dir.name.endswith("_batch"))
+            self.assertTrue(run_dir.is_dir())
+
+    def test_collision_suffix_preserves_mode_suffix(self):
+        class FrozenDateTime:
+            @staticmethod
+            def now():
+                return datetime(2025, 1, 1, 0, 0, 0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with mock.patch("voice_knowledge_lab.pipeline.datetime", FrozenDateTime):
+                first = _new_run_dir(root)
+                second = _new_run_dir(root)
+            self.assertEqual(first.name, "20250101_000000_batch")
+            self.assertEqual(second.name, "20250101_000000_batch_1")
+
+
+class TargetLanguagePipelineTest(unittest.TestCase):
+    """Task 3.1: target_language threads from the caller into the
+    summarizer construction (CLI passes it through unchanged)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        runs_dir = Path(self.tmp.name) / "runs"
+        cfg = dict(MINIMAL_CONFIG)
+        cfg["output"] = {"runs_dir": str(runs_dir)}
+        self.config_path = Path(self.tmp.name) / "pipeline.yaml"
+        self.config_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+        patches = [
+            mock.patch.object(stt_module, "WhisperModel", return_value=FakeWhisperModel()),
+            mock.patch.object(
+                stt_module, "decode_audio", return_value=np.zeros(10 * SR, dtype=np.float32)
+            ),
+            mock.patch("voice_knowledge_lab.pipeline.LlamaServerClient", FakeLLMClient),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def _recorder(self):
+        recorded = {}
+
+        class RecordingSummarizer:
+            def __init__(self, **kwargs):
+                recorded.update(kwargs)
+
+            def summarize(self, text):
+                return StepResult(
+                    step_name="summarizer", content="# ok", elapsed_seconds=0.1
+                )
+
+        return RecordingSummarizer, recorded
+
+    def test_target_language_passed_to_summarizer(self):
+        cls, recorded = self._recorder()
+        with mock.patch.object(pipeline_module, "TextSummarizer", cls):
+            run_first_three_steps(
+                audio_path="fake.wav",
+                config_path=str(self.config_path),
+                target_language="it",
+            )
+        self.assertEqual(recorded["target_language"], "it")
+
+    def test_target_language_absent_passes_none(self):
+        cls, recorded = self._recorder()
+        with mock.patch.object(pipeline_module, "TextSummarizer", cls):
+            run_first_three_steps(audio_path="fake.wav", config_path=str(self.config_path))
+        self.assertIsNone(recorded["target_language"])
 
 
 if __name__ == "__main__":
