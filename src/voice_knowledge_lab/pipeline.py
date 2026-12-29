@@ -192,6 +192,7 @@ def run_first_three_steps(
     steps_meta: dict[str, dict[str, str | float | int | None]] = {}
     timings: dict[str, float] = {}
     stt_engine_name: str | None = None
+    stt_language: str | None = None
 
     if triage_result.kind == "text":
         # --- Text run: turns come from the parsed text (no resolution,
@@ -235,6 +236,42 @@ def run_first_three_steps(
             raise
         except Exception as exc:  # noqa: BLE001 - re-raised with run context
             raise PipelineStepError("stt", run_dir=run_dir, cause=exc) from exc
+
+        # Language actually used for transcription: the engine-reported
+        # language_used, falling back to detected_language (design D2).
+        stt_language = (
+            stt_res.metadata.get("language_used")
+            or stt_res.metadata.get("detected_language")
+        )
+        timings["stt"] = round(stt_res.elapsed_seconds, 2)
+        if not stt_res.segments:
+            # Zero segments on a non-empty input: the engine transcribed
+            # nothing (e.g. wrong language with a forced-language engine).
+            # Fail here with the engine and language named, and record a
+            # partial run summary, instead of running the rest of the
+            # pipeline on an empty transcript (empty transcription fails
+            # the run; change fix-stt-empty-and-summary-language).
+            partial = PipelineRunOutput(
+                audio_path=str(audio_path),
+                input_kind=input_kind,
+                source_url=source_url,
+                summary=None,
+                timings_seconds=timings,
+                stt_engine=stt_engine_name,
+                stt_language=stt_language,
+            )
+            (run_dir / "run_summary.json").write_text(
+                partial.model_dump_json(indent=2) + "\n", encoding="utf-8"
+            )
+            raise PipelineStepError(
+                "stt",
+                run_dir=run_dir,
+                details={"engine": stt_engine_name, "language": stt_language},
+                cause=RuntimeError(
+                    f"STT engine '{stt_engine_name}' produced zero transcript "
+                    f"segments (language used: {stt_language!r})"
+                ),
+            )
 
         # --- Step 2: diarization (optional; failure degrades, never aborts) ---
         spans = None
@@ -384,6 +421,7 @@ def run_first_three_steps(
         timings_seconds=timings,
         speaker_attribution=attribution,
         stt_engine=stt_engine_name,
+        stt_language=stt_language,
         steps={**steps_meta, "cleaner": clean_res.metadata},
     )
     (run_dir / "run_summary.json").write_text(

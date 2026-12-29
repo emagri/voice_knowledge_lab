@@ -9,10 +9,13 @@ stt:
   device: "cpu"
   compute_type: "int8"      # fast on CPU without dedicated AI accelerators
   tinyasr:                  # TinyASR engine settings (engine: tinyasr)
-    language: "it"          # one language per run (no auto-detection); must
-                            # be in the selected model pack
+    # language: "it"        # force one language per run (must be in the
+                            # selected model pack). Unset (default): the
+                            # engine auto-detects the language per piece
+                            # across the model pack's languages.
     # model: "en-es-it-pt"  # language pack (default en-es-it-pt: en/es/it/pt;
-                            # a language outside it selects the pack containing it)
+                            # a forced language outside it selects the pack
+                            # containing it; auto-detection uses this pack)
     # local_model_dir: null # air-gapped runs: directory with <pack>.tzf.gz + silero_vad.onnx
     # offline: false        # never download; require a warm cache or local files
     # threads: 1            # inference threads

@@ -53,7 +53,11 @@ class FakeLLMClient:
         self.kwargs = kwargs
 
     def chat(self, step_name, model, system_prompt, user_prompt, temperature=0.2):
-        return StepResult(step_name=step_name, content="ok", elapsed_seconds=0.01)
+        # Contains English stopwords so the summarizer's target-language
+        # check passes (change fix-stt-empty-and-summary-language).
+        return StepResult(
+            step_name=step_name, content="the summary is ready", elapsed_seconds=0.01
+        )
 
 
 class TriageCliTest(unittest.TestCase):

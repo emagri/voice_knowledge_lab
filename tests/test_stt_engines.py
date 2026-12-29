@@ -27,6 +27,7 @@ from voice_knowledge_lab.schemas import (
     WordTiming,
 )
 from voice_knowledge_lab.stt import (
+    SpeechToTextEngine,
     TinyAsrConfigError,
     TinyAsrEngine,
     TinyAsrUnavailableError,
@@ -55,15 +56,15 @@ class FakeLLMClient:
     def chat(self, step_name, model, system_prompt, user_prompt, temperature=0.2):
         return StepResult(
             step_name=step_name,
-            content=f"[{step_name}] ok",
+            # Contains English stopwords so the summarizer's target-language
+            # check passes (change fix-stt-empty-and-summary-language).
+            content=f"[{step_name}] the summary is ready",
             elapsed_seconds=0.01,
         )
 
 
 class TestBuildSttEngine(unittest.TestCase):
     def test_default_is_faster_whisper(self):
-        from voice_knowledge_lab.stt import SpeechToTextEngine
-
         engine = build_stt_engine(FAKE_STT_CFG)
         self.assertIsInstance(engine, SpeechToTextEngine)
         self.assertEqual(engine.name, "faster-whisper")
@@ -119,6 +120,7 @@ class _FakeResult:
 
 class _FakeModel:
     last_init_kwargs: dict = {}
+    last_transcribe_language: str | None = "unset"
 
     def __init__(self, model, vad=None, offline=False, threads=1):
         _FakeModel.last_init_kwargs = {
@@ -130,6 +132,7 @@ class _FakeModel:
         self.calls: list[tuple[str, str | None]] = []
 
     def transcribe(self, path, language=None):
+        _FakeModel.last_transcribe_language = language
         self.calls.append((path, language))
         return _FakeResult(
             [
@@ -162,18 +165,128 @@ class TestTinyAsrAdapter(unittest.TestCase):
         self.assertEqual([w.word for w in first.words], ["Ciao,", "mondo"])
         self.assertEqual(first.words[0].start_seconds, 0.5)
         self.assertEqual(result.metadata["detected_language"], "it")
+        self.assertEqual(result.metadata["language_used"], "it")
+
+    def test_zero_segments_still_report_language_used(self):
+        class _EmptyModel(_FakeModel):
+            def transcribe(self, path, language=None):
+                return _FakeResult([])
+
+        fake = _fake_tinyasr_module()
+        fake.Model = _EmptyModel
+        with mock.patch.dict(sys.modules, {"tinyasr": fake}):
+            engine = TinyAsrEngine({"tinyasr": {"language": "it"}})
+            result = engine.transcribe("fake.wav")
+
+        self.assertEqual(result.segments, [])
+        self.assertEqual(result.metadata["language_used"], "it")
 
     def test_language_override_selects_pack_and_is_passed_through(self):
         with mock.patch.dict(sys.modules, {"tinyasr": _fake_tinyasr_module()}):
             engine = TinyAsrEngine({"tinyasr": {"language": "it"}})
-            engine.transcribe("fake.wav", language="fr")
+            result = engine.transcribe("fake.wav", language="fr")
             self.assertEqual(_FakeModel.last_init_kwargs["model"], "fr-de")
+        self.assertEqual(result.metadata["language_used"], "fr")
+
+    def test_default_config_auto_detects(self):
+        # No configured language: the binding is asked to auto-detect
+        # (language=None) and the configured pack is used as-is.
+        _FakeModel.last_transcribe_language = "unset"
+        with mock.patch.dict(sys.modules, {"tinyasr": _fake_tinyasr_module()}):
+            engine = TinyAsrEngine({})
+            result = engine.transcribe("fake.wav")
+        self.assertIsNone(_FakeModel.last_transcribe_language)
+        self.assertEqual(_FakeModel.last_init_kwargs["model"], "en-es-it-pt")
+        # The fake pieces carry language "it".
+        self.assertEqual(result.metadata["language_used"], "it")
+
+    def test_auto_detect_reports_dominant_language(self):
+        class _MixedModel(_FakeModel):
+            def transcribe(self, path, language=None):
+                return _FakeResult(
+                    [
+                        _FakePiece([_FakeWord("Yes", 0.0, 0.5)], language="en"),
+                        _FakePiece([_FakeWord("Sì", 1.0, 1.4)], language="it"),
+                        _FakePiece(
+                            [_FakeWord("also english here", 2.0, 3.0)], language="en"
+                        ),
+                    ]
+                )
+
+        fake = _fake_tinyasr_module()
+        fake.Model = _MixedModel
+        with mock.patch.dict(sys.modules, {"tinyasr": fake}):
+            engine = TinyAsrEngine({})
+            result = engine.transcribe("fake.wav")
+        self.assertEqual(result.metadata["language_used"], "en")
 
     def test_missing_extra_raises_with_install_hint(self):
         with mock.patch.dict(sys.modules, {"tinyasr": None}):
             with self.assertRaises(TinyAsrUnavailableError) as ctx:
                 TinyAsrEngine({})
         self.assertIn("--extra tinyasr", str(ctx.exception))
+
+
+# --- faster-whisper language_used (faked model + decode) -------------------
+
+
+class _FakeWhisperSegment:
+    def __init__(self, text, start, end):
+        self.text = text
+        self.start = start
+        self.end = end
+        self.words = []
+
+
+class _FakeWhisperInfo:
+    def __init__(self, language, probability=0.9):
+        self.language = language
+        self.language_probability = probability
+
+
+class _FakeWhisperModel:
+    def __init__(self, info):
+        self._info = info
+        self.last_language: str | None = None
+
+    def transcribe(self, audio, language=None, vad_filter=False, word_timestamps=False):
+        self.last_language = language
+        segments = [_FakeWhisperSegment("Ciao mondo", 0.0, 1.0)]
+        return iter(segments), self._info
+
+
+class TestFasterWhisperLanguageUsed(unittest.TestCase):
+    def _run(self, language, info_language):
+        fake_model = _FakeWhisperModel(_FakeWhisperInfo(info_language))
+        audio = __import__("numpy").zeros(16000, dtype="float32")
+        with (
+            mock.patch("voice_knowledge_lab.stt.WhisperModel", return_value=fake_model),
+            mock.patch("voice_knowledge_lab.stt.decode_audio", return_value=audio),
+        ):
+            engine = SpeechToTextEngine(model_size="tiny")
+            return engine.transcribe("fake.wav", language=language)
+
+    def test_forced_language_reported_as_used(self):
+        result = self._run("it", "en")
+        self.assertEqual(result.metadata["language_used"], "it")
+        self.assertEqual(result.metadata["detected_language"], "en")
+
+    def test_auto_detect_reports_detected_language(self):
+        result = self._run(None, "en")
+        self.assertEqual(result.metadata["language_used"], "en")
+
+    def test_empty_audio_reports_requested_language(self):
+        import numpy as np
+
+        empty = np.zeros(0, dtype="float32")
+        with mock.patch(
+            "voice_knowledge_lab.stt.decode_audio", return_value=empty
+        ):
+            with mock.patch("voice_knowledge_lab.stt.WhisperModel"):
+                engine = SpeechToTextEngine(model_size="tiny")
+                result = engine.transcribe("fake.wav", language="it")
+        self.assertEqual(result.segments, [])
+        self.assertEqual(result.metadata["language_used"], "it")
 
 
 class TestSttEngineCliSurface(unittest.TestCase):

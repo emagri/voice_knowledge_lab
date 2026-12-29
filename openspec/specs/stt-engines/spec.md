@@ -41,17 +41,19 @@ remains on faster-whisper.
 - **WHEN** the run is launched with `--mode stream` and `--stt-engine`
 - **THEN** the CLI rejects the option as not applicable to stream mode
 
-### Requirement: TinyASR recognizes exactly one language per run
-The TinyASR engine SHALL recognize one language per run and SHALL NOT
-auto-detect. The default language SHALL be `it`, covered by the default
-language pack `en-es-it-pt` (English, Spanish, Italian, Portuguese). A
-different configured or requested language SHALL select the pack that contains
-it. The faster-whisper engine SHALL keep its existing behavior, including
+### Requirement: TinyASR auto-detects by default and forces a language on request
+The TinyASR engine SHALL auto-detect the language per recognized piece across
+the model pack's languages when no language is requested or configured. When a
+language is explicitly requested or configured, the engine SHALL force that
+one language for the run and SHALL select the pack containing it. The default
+language pack SHALL be `en-es-it-pt` (English, Spanish, Italian, Portuguese).
+The faster-whisper engine SHALL keep its existing behavior, including
 per-slice auto-detection when no language is given.
 
-#### Scenario: Default language and pack
+#### Scenario: No language hint
 - **WHEN** a TinyASR batch run is launched with no language hint
-- **THEN** recognition uses language `it` from the `en-es-it-pt` pack
+- **THEN** recognition auto-detects the language per piece from the default
+  pack's languages
 
 #### Scenario: Language outside the default pack
 - **WHEN** a TinyASR batch run is launched with a language not contained in
@@ -110,3 +112,24 @@ engine-agnostic and unchanged by the engine choice.
 - **WHEN** the same audio file is transcribed with each engine
 - **THEN** both runs produce segments and word timings in the same schema,
   and the downstream pipeline steps behave identically
+
+### Requirement: Engine reports the language it transcribed in
+
+Each batch STT engine SHALL report the language it actually transcribed in as
+part of its result: the forced language when the engine recognizes one
+language per run without auto-detection, and the detected language when the
+engine auto-detects. When no segments are produced, the reported language
+SHALL still reflect the language used, so callers can explain an empty
+transcript.
+
+#### Scenario: Forced-language engine result
+
+- **GIVEN** the TinyASR engine running with a configured language
+- **WHEN** transcription completes, with or without segments
+- **THEN** the result reports that configured language as the language used
+
+#### Scenario: Auto-detecting engine result
+
+- **GIVEN** the auto-detecting engine with no requested language
+- **WHEN** transcription completes
+- **THEN** the result reports the language the engine detected

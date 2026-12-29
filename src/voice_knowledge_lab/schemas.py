@@ -14,6 +14,8 @@ class PipelineStepError(Exception):
         chunk_index: index of the failing chunk when the step processes
             input in chunks (``None`` when not chunked or not applicable).
         cause: the original exception, if any.
+        details: structured context about the failure (e.g. ``{"engine": ...,
+            "language": ...}`` for an empty-transcription STT failure).
     """
 
     def __init__(
@@ -22,11 +24,13 @@ class PipelineStepError(Exception):
         run_dir: str | Path | None = None,
         chunk_index: int | None = None,
         cause: BaseException | None = None,
+        details: dict | None = None,
     ) -> None:
         self.step_name = step_name
         self.run_dir = Path(run_dir) if run_dir is not None else None
         self.chunk_index = chunk_index
         self.cause = cause
+        self.details = details
         detail = f"pipeline step '{step_name}' failed"
         if chunk_index is not None:
             detail += f" (chunk {chunk_index})"
@@ -156,13 +160,19 @@ class PipelineRunOutput(BaseModel):
     source_url: str | None = None
     raw_turns: list[Turn] = Field(default_factory=list)
     cleaned_turns: list[Turn] = Field(default_factory=list)
-    summary: str
+    # ``None`` only on failure-path partial run summaries (a run that failed
+    # after STT records the transcription language but has no summary).
+    summary: str | None = None
     timings_seconds: dict[str, float]
     speaker_attribution: SpeakerAttribution | None = None
     # Transcription engine that produced the raw turns (batch audio runs:
     # "faster-whisper" or "tinyasr"; None for text runs). Recorded in
     # run_summary.json (change add-stt-engine-selection).
     stt_engine: str | None = None
+    # Language actually used for transcription (requested/forced language for
+    # forced-language engines, detected language when the engine auto-detects;
+    # change fix-stt-empty-and-summary-language). Recorded in run_summary.json.
+    stt_language: str | None = None
     # Per-step metadata written into run_summary.json (e.g. the cleaner's
     # chunk/unparseable/implausible counts, change
     # fix-cleaned-turn-parsing-and-diarization-env).

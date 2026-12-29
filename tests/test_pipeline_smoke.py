@@ -20,7 +20,7 @@ import yaml
 from voice_knowledge_lab import pipeline as pipeline_module
 from voice_knowledge_lab import stt as stt_module
 from voice_knowledge_lab.pipeline import _new_run_dir, run_first_three_steps
-from voice_knowledge_lab.schemas import StepResult
+from voice_knowledge_lab.schemas import BatchSttResult, PipelineStepError, StepResult
 
 SR = 16000
 
@@ -67,7 +67,9 @@ class FakeLLMClient:
     def chat(self, step_name, model, system_prompt, user_prompt, temperature=0.2):
         return StepResult(
             step_name=step_name,
-            content=f"[{step_name}] {user_prompt.strip().splitlines()[-1]}",
+            # Contains English stopwords so the summarizer's target-language
+            # check passes (change fix-stt-empty-and-summary-language).
+            content=f"[{step_name}] the summary is ready: {user_prompt.strip().splitlines()[-1]}",
             elapsed_seconds=0.01,
         )
 
@@ -139,6 +141,70 @@ class PipelineSmokeTest(unittest.TestCase):
         self.assertTrue(run_dir.name.endswith("_batch"))
         summary = json.loads((run_dir / "run_summary.json").read_text())
         self.assertEqual(summary["mode"], "batch")
+        # The transcription language is recorded (auto-detected here: "en").
+        self.assertEqual(summary["stt_language"], "en")
+
+
+class EmptySttFailureTest(unittest.TestCase):
+    """Zero transcript segments fail the run at the STT step
+    (change fix-stt-empty-and-summary-language)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        runs_dir = Path(self.tmp.name) / "runs"
+        cfg = dict(MINIMAL_CONFIG)
+        cfg["output"] = {"runs_dir": str(runs_dir)}
+        self.config_path = Path(self.tmp.name) / "pipeline.yaml"
+        self.config_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+
+        class _EmptyEngine:
+            name = "tinyasr"
+
+            def transcribe(self, audio_path, language=None):
+                return BatchSttResult(
+                    segments=[],
+                    elapsed_seconds=0.01,
+                    metadata={"language_used": "it", "detected_language": "it"},
+                )
+
+        patches = [
+            mock.patch.object(
+                stt_module, "decode_audio", return_value=np.zeros(10 * SR, dtype=np.float32)
+            ),
+            mock.patch(
+                "voice_knowledge_lab.pipeline.build_stt_engine",
+                return_value=_EmptyEngine(),
+            ),
+            mock.patch("voice_knowledge_lab.pipeline.LlamaServerClient", FakeLLMClient),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_zero_segments_fail_the_run_with_engine_and_language(self):
+        with self.assertRaises(PipelineStepError) as ctx:
+            run_first_three_steps(
+                audio_path="fake.wav", config_path=str(self.config_path)
+            )
+        err = ctx.exception
+        self.assertEqual(err.step_name, "stt")
+        self.assertEqual(err.details, {"engine": "tinyasr", "language": "it"})
+        # The error names the step, the engine, and the language used.
+        message = str(err)
+        self.assertIn("stt", message)
+        self.assertIn("tinyasr", message)
+        self.assertIn("it", message)
+
+        run_dir = err.run_dir
+        # No summary artifact is produced on the failure path.
+        self.assertFalse((run_dir / "03_summary.md").exists())
+        self.assertFalse((run_dir / "01_raw_turns.jsonl").exists())
+        # The partial run summary records the language and engine.
+        summary = json.loads((run_dir / "run_summary.json").read_text())
+        self.assertIsNone(summary["summary"])
+        self.assertEqual(summary["stt_engine"], "tinyasr")
+        self.assertEqual(summary["stt_language"], "it")
 
 
 class RunDirNamingTest(unittest.TestCase):

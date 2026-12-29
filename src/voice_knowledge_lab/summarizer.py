@@ -14,10 +14,11 @@ failed.
 
 from __future__ import annotations
 
+import re
 import time
 
 from .llm_client import LlamaServerClient
-from .schemas import StepResult
+from .schemas import PipelineStepError, StepResult
 from .transcript_chunker import chunk_transcript, estimate_tokens
 
 SUMMARIZER_SYSTEM_PROMPT = """You are a concise summarization assistant.
@@ -41,6 +42,62 @@ Output:
 2. Key bullet points covering the main ideas and decisions."""
 
 
+# Code -> full language name for the target-language directive (design D5);
+# unknown codes fall back to the raw code. Kept small on purpose.
+_LANGUAGE_NAMES = {
+    "en": "English",
+    "it": "Italian",
+    "fr": "French",
+    "es": "Spanish",
+    "de": "German",
+    "pt": "Portuguese",
+    "nl": "Dutch",
+    "ru": "Russian",
+    "pl": "Polish",
+    "tr": "Turkish",
+    "ar": "Arabic",
+    "zh": "Chinese",
+    "ja": "Japanese",
+    "ko": "Korean",
+}
+
+# Common function words per language for the stopword-based language check
+# (design D5): a response counts as being in the target language when it
+# contains at least two distinct target-language stopwords. Unknown target
+# codes skip the check entirely. Heuristic on purpose - no new dependency.
+_LANGUAGE_STOPWORDS: dict[str, frozenset[str]] = {
+    "en": frozenset(
+        "the and is are was were of to in that it for with as on not this be "
+        "have from or an by at which has had".split()
+    ),
+    "it": frozenset(
+        "il lo la i gli le un uno una di a da in con su per tra fra che non "
+        "è sono del della dei delle al alla si come più anche questo questa "
+        "ma o se nel nella".split()
+    ),
+    "fr": frozenset(
+        "le la les un une des de du aux avec pour dans sur que qui est sont "
+        "ne pas ce il elle je tu nous vous ils elles mon ma mes son sa ses "
+        "au à et en plus tout".split()
+    ),
+    "es": frozenset(
+        "el la los las un una unos unas de del al en con por para que es son "
+        "no se su sus mi tu le les yo él ella nosotros".split()
+    ),
+    "de": frozenset(
+        "der die das den dem des ein eine und ist sind nicht mit für auf von "
+        "zu im am um es sie er wir ihr ich du auch als wie".split()
+    ),
+    "pt": frozenset(
+        "o a os as um uma de do da dos das em com para por que é são não se "
+        "na no nas nos ao aos eu tu ele ela nós eles elas meu sua".split()
+    ),
+}
+
+# Minimum distinct stopwords for a response to count as target-language.
+_LANGUAGE_CHECK_MIN_STOPWORDS = 2
+
+
 class TextSummarizer:
     def __init__(
         self,
@@ -59,14 +116,34 @@ class TextSummarizer:
         # quoted transcript text must remain in its original language too.
         self.target_language = target_language or "en"
 
-    def _language_instruction(self) -> str:
-        return (
-            f" Write the summary in {self.target_language}."
-            " Keep quoted transcript text in the original language."
-        )
+    def _language_instruction(self, strengthened: bool = False) -> str:
+        """Explicit target-language directive (change fix-stt-empty-and-summary-language).
 
-    def _call(self, system_prompt: str, user_prompt: str, step_name: str = "summarizer") -> str:
-        system_prompt = system_prompt + self._language_instruction()
+        Names the full language (not only the code), prohibits the default
+        language (English) when the target is not English, and - on the retry
+        after a failed language check - states the requirement as mandatory.
+        """
+        code = self.target_language
+        name = _LANGUAGE_NAMES.get(code, code)
+        parts = [f" Write the summary in {name} ({code})."]
+        if code != "en":
+            parts.append(" Do NOT write the summary in English.")
+        if strengthened:
+            parts.append(
+                f" The summary MUST be written entirely in {name}; a response "
+                "that is not in that language will be rejected."
+            )
+        parts.append(" Keep quoted transcript text in the original language.")
+        return "".join(parts)
+
+    def _call(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        step_name: str = "summarizer",
+        strengthened: bool = False,
+    ) -> str:
+        system_prompt = system_prompt + self._language_instruction(strengthened)
         result = self.client.chat(
             step_name=step_name,
             model=self.model,
@@ -76,11 +153,47 @@ class TextSummarizer:
         )
         return result.content.strip()
 
+    def _language_ok(self, content: str) -> bool | None:
+        """Stopword heuristic; ``None`` means the check does not apply."""
+        stops = _LANGUAGE_STOPWORDS.get(self.target_language)
+        if stops is None:
+            return None
+        tokens = set(re.findall(r"[\w']+", content.lower()))
+        return len(tokens & stops) >= _LANGUAGE_CHECK_MIN_STOPWORDS
+
+    def _final_summary_call(self, system_prompt: str, user_prompt: str) -> tuple[str, dict]:
+        """Final summary call with a bounded language check (design D5).
+
+        Checks the response against the target language; on failure retries
+        once with a strengthened directive, then fails naming the step and
+        the target language. Unknown target codes skip the check.
+        """
+        content = self._call(system_prompt, user_prompt)
+        ok = self._language_ok(content)
+        if ok is None:
+            return content, {"language_check": "skipped", "language_retries": 0}
+        if ok:
+            return content, {"language_check": "ok", "language_retries": 0}
+        retries = 1
+        content = self._call(system_prompt, user_prompt, strengthened=True)
+        if self._language_ok(content):
+            return content, {"language_check": "ok", "language_retries": retries}
+        name = _LANGUAGE_NAMES.get(self.target_language, self.target_language)
+        raise PipelineStepError(
+            "summarizer",
+            details={"target_language": self.target_language},
+            cause=RuntimeError(
+                f"summarization responses are not in the target language "
+                f"({name}) after {retries} retry"
+            ),
+        )
+
     def summarize(self, cleaned_text: str) -> StepResult:
         start = time.perf_counter()
 
+        lang_meta: dict[str, str | int] = {}
         if estimate_tokens(cleaned_text) <= self.max_chunk_tokens:
-            content = self._call(
+            content, lang_meta = self._final_summary_call(
                 SUMMARIZER_SYSTEM_PROMPT,
                 f"Summarize the following cleaned text:\n\n{cleaned_text}",
             )
@@ -97,7 +210,7 @@ class TextSummarizer:
                     break
                 partials = self._map_chunks(chunks)
                 combined = " ".join(p for p in partials if p)
-            content = self._call(
+            content, lang_meta = self._final_summary_call(
                 SUMMARIZER_REDUCE_SYSTEM_PROMPT,
                 f"Merge these partial summaries into the final summary:\n\n{combined}",
             )
@@ -108,7 +221,7 @@ class TextSummarizer:
             step_name="summarizer",
             content=content,
             elapsed_seconds=elapsed,
-            metadata={"chunks": chunks_used},
+            metadata={"chunks": chunks_used, **lang_meta},
         )
 
     def _map_chunks(self, chunks: list[str]) -> list[str]:

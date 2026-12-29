@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from voice_knowledge_lab.schemas import (
     BatchSttResult,
     PipelineRunOutput,
+    PipelineStepError,
     SpeakerAttribution,
     SpeakerRoster,
     SpeakerSpan,
@@ -145,6 +146,27 @@ class TestPipelineRunOutput(unittest.TestCase):
         restored = PipelineRunOutput.model_validate(json.loads(output.model_dump_json()))
         self.assertEqual(restored, output)
 
+    def test_new_field_defaults(self):
+        output = PipelineRunOutput(
+            audio_path="fake.wav", summary="s", timings_seconds={}
+        )
+        self.assertIsNone(output.stt_language)
+        self.assertIsNone(json.loads(output.model_dump_json())["stt_language"])
+
+    def test_partial_failure_summary_without_summary_text(self):
+        # Failure after STT: language recorded, summary null (design D3).
+        output = PipelineRunOutput(
+            audio_path="fake.wav",
+            summary=None,
+            timings_seconds={"stt": 0.5},
+            stt_engine="tinyasr",
+            stt_language="it",
+        )
+        restored = PipelineRunOutput.model_validate(json.loads(output.model_dump_json()))
+        self.assertEqual(restored, output)
+        self.assertIsNone(restored.summary)
+        self.assertEqual(restored.stt_language, "it")
+
     def test_text_blob_fields_are_gone(self):
         # The batch path no longer carries raw_transcript / cleaned_text strings.
         fields = PipelineRunOutput.model_fields
@@ -152,6 +174,23 @@ class TestPipelineRunOutput(unittest.TestCase):
         self.assertNotIn("cleaned_text", fields)
         self.assertIn("raw_turns", fields)
         self.assertIn("cleaned_turns", fields)
+
+
+class TestPipelineStepErrorDetails(unittest.TestCase):
+    def test_details_default_none_and_passthrough(self):
+        err = PipelineStepError("stt")
+        self.assertIsNone(err.details)
+
+        cause = ValueError("boom")
+        err = PipelineStepError(
+            "stt",
+            run_dir="/tmp/run",
+            cause=cause,
+            details={"engine": "tinyasr", "language": "it"},
+        )
+        self.assertEqual(err.details, {"engine": "tinyasr", "language": "it"})
+        self.assertIs(err.cause, cause)
+        self.assertIn("stt", str(err))
 
 
 if __name__ == "__main__":

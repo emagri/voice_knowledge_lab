@@ -121,7 +121,11 @@ class SpeechToTextEngine:
             return BatchSttResult(
                 segments=[],
                 elapsed_seconds=time.perf_counter() - start,
-                metadata={"detected_language": None, "language_probability": None},
+                metadata={
+                    "detected_language": None,
+                    "language_probability": None,
+                    "language_used": language,
+                },
             )
 
         boundaries = _slice_boundaries(audio, self.slice_seconds, SAMPLING_RATE)
@@ -164,6 +168,12 @@ class SpeechToTextEngine:
                 "language_probability": round(info.language_probability, 4)
                 if info is not None
                 else None,
+                # Language actually used: the explicitly requested language
+                # when one was passed, else the engine-detected language
+                # (change fix-stt-empty-and-summary-language).
+                "language_used": language
+                if language is not None
+                else getattr(info, "language", None),
             },
         )
 
@@ -242,11 +252,13 @@ def _tinyasr_pack_for(language: str, configured_pack: str) -> str:
 class TinyAsrEngine:
     """Batch STT via TinyASR (optional extra ``tinyasr``).
 
-    TinyASR recognizes exactly one language per run (no auto-detection): the
-    pipeline ``language`` when given, else ``stt.tinyasr.language`` config
-    (default ``it``), selects the model pack. The pack downloads once on
-    first use and is cached by the binding; ``stt.tinyasr.local_model_dir``
-    and ``stt.tinyasr.offline`` support air-gapped runs. Outputs the same
+    The TinyASR binding auto-detects the language per piece across the model
+    pack's languages when no language is requested. When a language is
+    explicitly requested (pipeline ``language``) or configured
+    (``stt.tinyasr.language``), the engine forces that one language for the
+    run and selects the pack containing it. The pack downloads once on first
+    use and is cached by the binding; ``stt.tinyasr.local_model_dir`` and
+    ``stt.tinyasr.offline`` support air-gapped runs. Outputs the same
     BatchSttResult contract as the faster-whisper engine, so downstream
     stages are engine-agnostic.
     """
@@ -264,7 +276,8 @@ class TinyAsrEngine:
             ) from exc
         self._Model = Model
         tiny_cfg = stt_cfg.get("tinyasr") or {}
-        self.language: str = tiny_cfg.get("language", "it")
+        # None (default) means auto-detection across the pack's languages.
+        self.language: str | None = tiny_cfg.get("language")
         self._configured_pack: str = tiny_cfg.get("model", "en-es-it-pt")
         self._local_dir: str | None = tiny_cfg.get("local_model_dir")
         self._offline: bool = bool(tiny_cfg.get("offline", False))
@@ -272,8 +285,14 @@ class TinyAsrEngine:
         self._model = None
         self._pack: str | None = None
 
-    def _engine_model(self, language: str):
-        pack = _tinyasr_pack_for(language, self._configured_pack)
+    def _engine_model(self, language: str | None):
+        # Auto-detection runs use the configured pack as-is; an explicit
+        # language selects the pack containing it.
+        pack = (
+            self._configured_pack
+            if language is None
+            else _tinyasr_pack_for(language, self._configured_pack)
+        )
         if self._model is None or pack != self._pack:
             if self._local_dir:
                 model_path = Path(self._local_dir) / f"{pack}.tzf.gz"
@@ -298,13 +317,21 @@ class TinyAsrEngine:
     def transcribe(
         self, audio_path: str | Path, language: str | None = None
     ) -> BatchSttResult:
-        """Transcribe ``audio_path`` in one language; pieces map to segments."""
+        """Transcribe ``audio_path``; pieces map to segments.
+
+        Forces one language when requested or configured, otherwise lets the
+        binding auto-detect per piece across the pack's languages.
+        """
         start = time.perf_counter()
-        lang = (language or self.language).lower()
+        lang = (language or self.language)
+        lang = lang.lower() if lang is not None else None
         model = self._engine_model(lang)
-        result = model.transcribe(str(audio_path), language=lang)
+        result = model.transcribe(
+            str(audio_path), language=lang if lang is not None else None
+        )
 
         segments: list[SttSegment] = []
+        words_by_lang: dict[str, int] = {}
         for piece in result.pieces:
             words = [
                 WordTiming(
@@ -322,6 +349,9 @@ class TinyAsrEngine:
             ).strip()
             if not text or not words:
                 continue
+            words_by_lang[piece.language] = (
+                words_by_lang.get(piece.language, 0) + len(words)
+            )
             segments.append(
                 SttSegment(
                     start_seconds=words[0].start_seconds,
@@ -331,10 +361,24 @@ class TinyAsrEngine:
                 )
             )
 
+        # Language used: the forced language when one was requested/configured;
+        # for auto-detection, the language carrying the most recognized words
+        # (None when nothing was recognized).
+        if lang is not None:
+            language_used: str | None = lang
+        elif words_by_lang:
+            language_used = max(words_by_lang, key=words_by_lang.get)
+        else:
+            language_used = None
+
         return BatchSttResult(
             segments=segments,
             elapsed_seconds=time.perf_counter() - start,
-            metadata={"detected_language": lang, "language_probability": None},
+            metadata={
+                "detected_language": language_used,
+                "language_probability": None,
+                "language_used": language_used,
+            },
         )
 
 

@@ -53,7 +53,9 @@ class FakeLLMClient:
     def chat(self, step_name, model, system_prompt, user_prompt, temperature=0.2):
         return StepResult(
             step_name=step_name,
-            content=f"[{step_name}] ok",
+            # Contains English stopwords so the summarizer's target-language
+            # check passes (change fix-stt-empty-and-summary-language).
+            content=f"[{step_name}] the summary is ready",
             elapsed_seconds=0.01,
         )
 

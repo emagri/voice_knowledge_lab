@@ -9,7 +9,7 @@ from voice_knowledge_lab.cleaner import (
     TranscriptCleaner,
     build_chunk_prompts,
 )
-from voice_knowledge_lab.schemas import StepResult
+from voice_knowledge_lab.schemas import PipelineStepError, StepResult
 from voice_knowledge_lab.summarizer import TextSummarizer
 from voice_knowledge_lab.schemas import Turn
 from voice_knowledge_lab.transcript_chunker import (
@@ -46,9 +46,12 @@ def make_text(n_sentences: int, words_per_sentence: int = 12) -> str:
 class FakeClient:
     """Stand-in for LlamaServerClient: records calls, returns deterministic text."""
 
-    def __init__(self, fail_on_call: int | None = None):
+    def __init__(self, fail_on_call: int | None = None, responses: list[str] | None = None):
         self.calls = []
         self.fail_on_call = fail_on_call
+        # Optional fixed response contents (last entry repeats); the language
+        # check needs realistic target-language text (design D5).
+        self.responses = responses
 
     def chat(self, step_name, model, system_prompt, user_prompt, temperature=0.2):
         if self.fail_on_call is not None and len(self.calls) == self.fail_on_call:
@@ -60,9 +63,13 @@ class FakeClient:
                 "user_prompt": user_prompt,
             }
         )
+        if self.responses:
+            content = self.responses[min(len(self.calls) - 1, len(self.responses) - 1)]
+        else:
+            content = f"OUT[{len(self.calls)}]"
         return StepResult(
             step_name=step_name,
-            content=f"OUT[{len(self.calls)}]",
+            content=content,
             elapsed_seconds=0.0,
         )
 
@@ -167,21 +174,25 @@ class TestChunkedSummarizer(unittest.TestCase):
     """Task 2.3: single-call path and map-reduce path behind one interface."""
 
     def test_short_text_single_call(self):
-        client = FakeClient()
+        client = FakeClient(
+            responses=["The overview covers the main points and the summary is clear."]
+        )
         summarizer = TextSummarizer(client, model="m", max_chunk_tokens=100)
         result = summarizer.summarize("Some cleaned text. More text.")
         self.assertEqual(len(client.calls), 1)
-        self.assertEqual(result.content, "OUT[1]")
+        self.assertEqual(result.content, "The overview covers the main points and the summary is clear.")
         self.assertEqual(result.metadata["chunks"], 1)
 
     def test_long_text_map_reduce(self):
-        client = FakeClient()
+        client = FakeClient(
+            responses=["Partial.", "The final summary is ready and covers the main points."]
+        )
         text = make_text(40)  # exceeds the 50-token budget
         summarizer = TextSummarizer(client, model="m", max_chunk_tokens=50)
         result = summarizer.summarize(text)
         # map calls + at least one reduce call
         self.assertGreater(len(client.calls), 2)
-        self.assertTrue(result.content.startswith("OUT["))
+        self.assertTrue(result.content.startswith("The final summary"))
         self.assertGreater(result.metadata["chunks"], 1)
 
     def test_summarizer_failure_annotates_chunk_index(self):
@@ -198,31 +209,85 @@ class TestTargetLanguage(unittest.TestCase):
     language instruction reaches the summarizer request; it defaults to en."""
 
     def test_default_target_is_en(self):
-        client = FakeClient()
+        client = FakeClient(
+            responses=["The overview covers the main points and the summary is clear."]
+        )
         summarizer = TextSummarizer(client, model="m")
         summarizer.summarize("Some cleaned text. More text.")
         self.assertEqual(len(client.calls), 1)
-        self.assertIn("Write the summary in en.", client.calls[0]["system_prompt"])
+        # Full language name, not only the code (change fix-stt-empty-and-summary-language).
+        self.assertIn("Write the summary in English (en).", client.calls[0]["system_prompt"])
+        # English target: no prohibition of English.
+        self.assertNotIn("Do NOT write the summary in English.", client.calls[0]["system_prompt"])
         self.assertIn(
             "Keep quoted transcript text in the original language.",
             client.calls[0]["system_prompt"],
         )
 
     def test_explicit_target_language_reaches_request(self):
-        client = FakeClient()
+        client = FakeClient(
+            responses=["Il riassunto è pronto e copre i punti principali e le decisioni."]
+        )
         summarizer = TextSummarizer(client, model="m", target_language="it")
         summarizer.summarize("Some cleaned text. More text.")
-        self.assertIn("Write the summary in it.", client.calls[0]["system_prompt"])
+        self.assertIn("Write the summary in Italian (it).", client.calls[0]["system_prompt"])
+        # Default language explicitly prohibited when the target is not English.
+        self.assertIn("Do NOT write the summary in English.", client.calls[0]["system_prompt"])
 
     def test_instruction_present_on_map_and_reduce_paths(self):
-        client = FakeClient()
+        client = FakeClient(
+            responses=["Il riassunto è pronto e copre i punti principali e le decisioni."]
+        )
         summarizer = TextSummarizer(
             client, model="m", target_language="it", max_chunk_tokens=50
         )
         summarizer.summarize(make_text(40))
         self.assertGreater(len(client.calls), 2)  # map calls + a reduce call
         for call in client.calls:
-            self.assertIn("Write the summary in it.", call["system_prompt"])
+            self.assertIn("Write the summary in Italian (it).", call["system_prompt"])
+
+
+ENGLISH_RESPONSE = "This is an English summary of the recorded topic."
+ITALIAN_RESPONSE = "Il riassunto è pronto e copre i punti principali e le decisioni."
+
+
+class TestSummarizerLanguageCheck(unittest.TestCase):
+    """Change fix-stt-empty-and-summary-language: the target-language check
+    with a bounded retry (design D5)."""
+
+    def test_retry_after_wrong_language_succeeds(self):
+        client = FakeClient(responses=[ENGLISH_RESPONSE, ITALIAN_RESPONSE])
+        summarizer = TextSummarizer(client, model="m", target_language="it")
+        result = summarizer.summarize("Some cleaned text. More text.")
+        self.assertEqual(len(client.calls), 2)
+        self.assertEqual(result.content, ITALIAN_RESPONSE)
+        # The retry carries the strengthened directive.
+        self.assertIn(
+            "MUST be written entirely in Italian", client.calls[1]["system_prompt"]
+        )
+        self.assertEqual(result.metadata["language_check"], "ok")
+        self.assertEqual(result.metadata["language_retries"], 1)
+
+    def test_retry_exhausted_fails_naming_target_language(self):
+        client = FakeClient(responses=[ENGLISH_RESPONSE])
+        summarizer = TextSummarizer(client, model="m", target_language="it")
+        with self.assertRaises(PipelineStepError) as ctx:
+            summarizer.summarize("Some cleaned text. More text.")
+        err = ctx.exception
+        self.assertEqual(err.step_name, "summarizer")
+        self.assertEqual(err.details, {"target_language": "it"})
+        self.assertIn("Italian", str(err))
+        # Bounded: one initial call plus one retry, no more.
+        self.assertEqual(len(client.calls), 2)
+
+    def test_unknown_language_skips_check(self):
+        client = FakeClient(responses=["OUT[1]"])
+        summarizer = TextSummarizer(client, model="m", target_language="xx")
+        result = summarizer.summarize("Some cleaned text. More text.")
+        self.assertEqual(len(client.calls), 1)
+        self.assertEqual(result.content, "OUT[1]")
+        self.assertEqual(result.metadata["language_check"], "skipped")
+        self.assertEqual(result.metadata["language_retries"], 0)
 
 
 class TestChunkTurns(unittest.TestCase):
