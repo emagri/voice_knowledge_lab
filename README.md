@@ -26,6 +26,8 @@ music URL, use `--mode download` to save the MP3 and stop.
   (default `http://localhost:9091/v1`). Required for the cleaning and summarization stages.
 - The faster-whisper model referenced by `stt.model_size` in the config
   (default `"small"`, CPU/int8; a local model directory path is also accepted).
+- Batch transcription engine: `faster-whisper` (default) or `tinyasr`
+  (optional extra — see [Transcription engines](#transcription-engines-batch)).
 - No system `ffmpeg` needed — audio decoding goes through the `av` Python package.
 - Input audio is **not** included in this repository (`data/` is git-ignored).
   Create `data/samples/` and drop your own recordings there, then point the CLI
@@ -96,6 +98,29 @@ single constant speaker label (`SPEAKER_0`) and records
 Measured cost on a 16-core CPU box (see the change's `diarization-spike.md`):
 ~2.9 GB peak memory and roughly 0.7–2x real time depending on recording
 length — minutes for a typical meeting, tolerable for batch use.
+
+## Transcription engines (batch)
+
+Batch mode supports two transcription engines, selectable per run with
+`--stt-engine` (config default: `stt.engine`; default `faster-whisper`):
+
+- **faster-whisper** (default): the model in `stt.model_size`, with automatic
+  language detection per slice.
+- **TinyASR** (optional extra): `uv sync --extra tinyasr`, then run with
+  `uv run --extra tinyasr ...` — as with the diarization extra, a later bare
+  `uv sync` removes it (exact sync); `--extra` on `uv run` keeps it at run
+  time. Recognizes exactly one language per run (`--language`, or
+  `stt.tinyasr.language`, default `it`); the default language pack
+  `en-es-it-pt` (en/es/it/pt) downloads once on first use (~31 MiB,
+  checksum-verified cache) — no Hugging Face acceptance needed. A language
+  outside the pack selects the pack containing it. Air-gapped runs:
+  `stt.tinyasr.local_model_dir` (a directory with `<pack>.tzf.gz` +
+  `silero_vad.onnx`) and `stt.tinyasr.offline: true`.
+
+`--stt-engine` applies to batch mode only (stream and download reject it;
+streaming transcription stays on faster-whisper). The engine used is recorded
+as `stt_engine` in `run_summary.json`. The frontend offers the choice in the
+fixed-input (batch) launch form only.
 
 ## Run
 

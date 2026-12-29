@@ -24,8 +24,9 @@ from pathlib import Path
 import time
 
 from faster_whisper import WhisperModel
-from faster_whisper.audio import decode_audio
 from faster_whisper.vad import VadOptions, get_speech_timestamps
+
+from .audio_io import decode_audio
 
 from .schemas import BatchSttResult, SttSegment, WordTiming
 
@@ -90,6 +91,8 @@ def _slice_boundaries(
 
 
 class SpeechToTextEngine:
+    name = "faster-whisper"
+
     def __init__(
         self,
         model_size: str = "base",
@@ -163,3 +166,195 @@ class SpeechToTextEngine:
                 else None,
             },
         )
+
+
+# --- TinyASR engine (optional extra: `uv sync --extra tinyasr`) ---
+
+
+class TinyAsrUnavailableError(RuntimeError):
+    """The TinyASR extra is not installed."""
+
+
+class TinyAsrConfigError(RuntimeError):
+    """TinyASR language/pack or local-file configuration is unusable."""
+
+
+# Language -> model pack for the shipped TinyASR packs (mirrors the packs
+# listed by `tinyasr models`). Languages present in several packs resolve to
+# the first entry; the configured pack always wins when it contains the
+# language. Unknown languages raise TinyAsrConfigError naming the packs.
+_TINYASR_PACK_LANGUAGES: dict[str, tuple[str, ...]] = {
+    "am": ("am",),
+    "ar": ("ar",),
+    "be": ("be",),
+    "bg-sr-hr-bs-sl-mk": ("bg", "sr", "hr", "bs", "sl", "mk"),
+    "bn": ("bn",),
+    "el": ("el",),
+    "en-es-it-pt": ("en", "es", "it", "pt"),
+    "en-fa": ("en", "fa"),
+    "en-km": ("en", "km"),
+    "en-ru-uk": ("en", "ru", "uk"),
+    "fa": ("fa",),
+    "fr-de": ("fr", "de"),
+    "gu-bn-pa-si-or-as": ("gu", "bn", "pa", "si", "or", "as"),
+    "he": ("he",),
+    "hi-mr-ur": ("hi", "mr", "ur"),
+    "hu-fi-et": ("hu", "fi", "et"),
+    "id-ms": ("id", "ms"),
+    "ja": ("ja",),
+    "ka-hy": ("ka", "hy"),
+    "kk-ky": ("kk", "ky"),
+    "ko": ("ko",),
+    "ku": ("ku", "ckb", "kmr"),
+    "lt-lv": ("lt", "lv"),
+    "mn": ("mn",),
+    "my": ("my",),
+    "nl-sv-no-da-is-af": ("nl", "sv", "no", "nb", "nn", "da", "is", "af"),
+    "pl-cs-sk": ("pl", "cs", "sk"),
+    "ro-sq": ("ro", "sq"),
+    "ta-te-kn-ml": ("ta", "te", "kn", "ml"),
+    "tg": ("tg",),
+    "th-lo": ("th", "lo"),
+    "tk": ("tk",),
+    "tr-az": ("tr", "az"),
+    "tt-ba": ("tt", "ba"),
+    "uz": ("uz",),
+    "vi": ("vi",),
+    "yue": ("yue",),
+    "zh": ("zh",),
+}
+
+
+def _tinyasr_pack_for(language: str, configured_pack: str) -> str:
+    """Pack containing ``language``; the configured pack wins when it has it."""
+    lang = language.lower()
+    if lang in _TINYASR_PACK_LANGUAGES.get(configured_pack, ()):
+        return configured_pack
+    for pack, langs in _TINYASR_PACK_LANGUAGES.items():
+        if lang in langs:
+            return pack
+    raise TinyAsrConfigError(
+        f"no TinyASR model pack known for language {language!r}; "
+        f"available packs: {', '.join(sorted(_TINYASR_PACK_LANGUAGES))}"
+    )
+
+
+class TinyAsrEngine:
+    """Batch STT via TinyASR (optional extra ``tinyasr``).
+
+    TinyASR recognizes exactly one language per run (no auto-detection): the
+    pipeline ``language`` when given, else ``stt.tinyasr.language`` config
+    (default ``it``), selects the model pack. The pack downloads once on
+    first use and is cached by the binding; ``stt.tinyasr.local_model_dir``
+    and ``stt.tinyasr.offline`` support air-gapped runs. Outputs the same
+    BatchSttResult contract as the faster-whisper engine, so downstream
+    stages are engine-agnostic.
+    """
+
+    name = "tinyasr"
+
+    def __init__(self, stt_cfg: dict | None = None) -> None:
+        stt_cfg = stt_cfg or {}
+        try:
+            from tinyasr import Model  # noqa: PLC0415 - lazy by design
+        except ImportError as exc:
+            raise TinyAsrUnavailableError(
+                "the TinyASR engine requires the optional extra: "
+                "uv sync --extra tinyasr (or uv run --extra tinyasr ...)"
+            ) from exc
+        self._Model = Model
+        tiny_cfg = stt_cfg.get("tinyasr") or {}
+        self.language: str = tiny_cfg.get("language", "it")
+        self._configured_pack: str = tiny_cfg.get("model", "en-es-it-pt")
+        self._local_dir: str | None = tiny_cfg.get("local_model_dir")
+        self._offline: bool = bool(tiny_cfg.get("offline", False))
+        self._threads: int = int(tiny_cfg.get("threads", 1))
+        self._model = None
+        self._pack: str | None = None
+
+    def _engine_model(self, language: str):
+        pack = _tinyasr_pack_for(language, self._configured_pack)
+        if self._model is None or pack != self._pack:
+            if self._local_dir:
+                model_path = Path(self._local_dir) / f"{pack}.tzf.gz"
+                if not model_path.exists():
+                    raise TinyAsrConfigError(
+                        f"TinyASR model file not found: {model_path}"
+                    )
+                vad_path = Path(self._local_dir) / "silero_vad.onnx"
+                self._model = self._Model(
+                    model_path,
+                    vad=vad_path if vad_path.exists() else None,
+                    offline=True,
+                    threads=self._threads,
+                )
+            else:
+                self._model = self._Model(
+                    pack, offline=self._offline, threads=self._threads
+                )
+            self._pack = pack
+        return self._model
+
+    def transcribe(
+        self, audio_path: str | Path, language: str | None = None
+    ) -> BatchSttResult:
+        """Transcribe ``audio_path`` in one language; pieces map to segments."""
+        start = time.perf_counter()
+        lang = (language or self.language).lower()
+        model = self._engine_model(lang)
+        result = model.transcribe(str(audio_path), language=lang)
+
+        segments: list[SttSegment] = []
+        for piece in result.pieces:
+            words = [
+                WordTiming(
+                    word=w.text,
+                    start_seconds=float(w.start),
+                    end_seconds=float(w.end),
+                )
+                for w in piece.words
+            ]
+            # Same join semantics as the binding's text assembly: a word with
+            # join=True concatenates onto the previous word without a space.
+            text = "".join(
+                (" " if i and not w.join else "") + w.text
+                for i, w in enumerate(piece.words)
+            ).strip()
+            if not text or not words:
+                continue
+            segments.append(
+                SttSegment(
+                    start_seconds=words[0].start_seconds,
+                    end_seconds=words[-1].end_seconds,
+                    text=text,
+                    words=words,
+                )
+            )
+
+        return BatchSttResult(
+            segments=segments,
+            elapsed_seconds=time.perf_counter() - start,
+            metadata={"detected_language": lang, "language_probability": None},
+        )
+
+
+STT_ENGINES = ("faster-whisper", "tinyasr")
+
+
+def build_stt_engine(stt_cfg: dict) -> SpeechToTextEngine | TinyAsrEngine:
+    """Build the batch STT engine selected by ``stt.engine`` (default
+    ``faster-whisper``). Raises ValueError for an unknown engine name."""
+    engine = stt_cfg.get("engine", "faster-whisper")
+    if engine == "faster-whisper":
+        return SpeechToTextEngine(
+            model_size=stt_cfg["model_size"],
+            device=stt_cfg["device"],
+            compute_type=stt_cfg["compute_type"],
+            slice_seconds=stt_cfg.get("slice_seconds", DEFAULT_SLICE_SECONDS),
+        )
+    if engine == "tinyasr":
+        return TinyAsrEngine(stt_cfg)
+    raise ValueError(
+        f"unknown STT engine {engine!r}; accepted engines: "
+        + ", ".join(STT_ENGINES)
+    )

@@ -159,6 +159,10 @@ class PipelineRunOutput(BaseModel):
     summary: str
     timings_seconds: dict[str, float]
     speaker_attribution: SpeakerAttribution | None = None
+    # Transcription engine that produced the raw turns (batch audio runs:
+    # "faster-whisper" or "tinyasr"; None for text runs). Recorded in
+    # run_summary.json (change add-stt-engine-selection).
+    stt_engine: str | None = None
     # Per-step metadata written into run_summary.json (e.g. the cleaner's
     # chunk/unparseable/implausible counts, change
     # fix-cleaned-turn-parsing-and-diarization-env).

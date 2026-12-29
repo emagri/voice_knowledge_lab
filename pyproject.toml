@@ -9,7 +9,7 @@ authors = [
 ]
 requires-python = ">=3.13"
 dependencies = [
-    "av>=11,<19",
+    "av>=19,<20",
     "faster-whisper>=1.2.1",
     "httpx>=0.29.0",
     "pydantic>=2.14.4",
@@ -30,6 +30,13 @@ diarization = [
 frontend = [
     "fastapi>=0.115",
     "uvicorn>=0.30",
+]
+# TinyASR batch transcription engine (stt.py). Optional: the TinyASR engine
+# adapter imports the package lazily, so the default install and the test
+# suite never touch it; run with `uv run --extra tinyasr ...`. Note: a later
+# bare `uv sync` removes the extra (exact sync) - keep --extra on sync/run.
+tinyasr = [
+    "tinyasr>=0.2,<0.3",
 ]
 
 [project.scripts]

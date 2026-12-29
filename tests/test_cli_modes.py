@@ -78,6 +78,7 @@ class TestBatchMode(CliModeTest):
             language="it",
             roster_path="roster.json",
             target_language="en",
+            stt_engine=None,
         )
 
     def test_mode_is_default_batch(self):

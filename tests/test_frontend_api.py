@@ -324,5 +324,37 @@ class CorrectApiTest(unittest.TestCase):
         self.assertFalse((self.run_dir / "speaker_overrides.json").exists())
 
 
+@unittest.skipUnless(FASTAPI_AVAILABLE, "frontend extra not installed")
+class SttEngineArgvTest(unittest.TestCase):
+    """--stt-engine argv construction and mode guards (add-stt-engine-selection)."""
+
+    def test_batch_appends_stt_engine(self):
+        cmd = server._build_cmd(
+            server.LaunchRequest(mode="batch", input="x.wav", stt_engine="tinyasr")
+        )
+        self.assertIn("--stt-engine", cmd)
+        self.assertEqual(cmd[cmd.index("--stt-engine") + 1], "tinyasr")
+
+    def test_batch_without_engine_omits_flag(self):
+        cmd = server._build_cmd(server.LaunchRequest(mode="batch", input="x.wav"))
+        self.assertNotIn("--stt-engine", cmd)
+
+    def test_stream_rejects_stt_engine(self):
+        with self.assertRaises(server.HTTPException) as ctx:
+            server._build_cmd(
+                server.LaunchRequest(mode="stream", stt_engine="tinyasr")
+            )
+        self.assertEqual(ctx.exception.status_code, 400)
+
+    def test_download_rejects_stt_engine(self):
+        with self.assertRaises(server.HTTPException) as ctx:
+            server._build_cmd(
+                server.LaunchRequest(
+                    mode="download", input="https://x/y.mp3", stt_engine="tinyasr"
+                )
+            )
+        self.assertEqual(ctx.exception.status_code, 400)
+
+
 if __name__ == "__main__":
     unittest.main()

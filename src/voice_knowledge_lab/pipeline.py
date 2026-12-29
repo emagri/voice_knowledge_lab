@@ -51,7 +51,7 @@ from .llm_client import LlamaServerClient
 from .media_resolver import is_url, resolve_media_to_mp3
 from .schemas import PipelineRunOutput, PipelineStepError, Turn
 from .speakers import build_attribution, load_roster
-from .stt import DEFAULT_SLICE_SECONDS, SpeechToTextEngine
+from .stt import DEFAULT_SLICE_SECONDS, build_stt_engine
 from .summarizer import TextSummarizer
 from .triage import TriageResult, triage
 from .turns import (
@@ -159,8 +159,13 @@ def run_first_three_steps(
     language: str | None = None,
     roster_path: str | Path | None = None,
     target_language: str | None = None,
+    stt_engine: str | None = None,
 ) -> tuple[PipelineRunOutput, Path]:
     cfg = load_config(config_path)
+    if stt_engine is not None:
+        # CLI --stt-engine overrides the config default (batch mode only;
+        # mode validation rejects it for stream/download).
+        cfg = {**cfg, "stt": {**cfg.get("stt", {}), "engine": stt_engine}}
 
     runs_root = Path(cfg.get("output", {}).get("runs_dir", "data/runs"))
     run_dir = _new_run_dir(runs_root)
@@ -186,6 +191,7 @@ def run_first_three_steps(
 
     steps_meta: dict[str, dict[str, str | float | int | None]] = {}
     timings: dict[str, float] = {}
+    stt_engine_name: str | None = None
 
     if triage_result.kind == "text":
         # --- Text run: turns come from the parsed text (no resolution,
@@ -222,12 +228,8 @@ def run_first_three_steps(
         # --- Step 1: STT (timed segments, no LLM work yet) ---
         stt_cfg = cfg["stt"]
         try:
-            stt = SpeechToTextEngine(
-                model_size=stt_cfg["model_size"],
-                device=stt_cfg["device"],
-                compute_type=stt_cfg["compute_type"],
-                slice_seconds=stt_cfg.get("slice_seconds", DEFAULT_SLICE_SECONDS),
-            )
+            stt = build_stt_engine(stt_cfg)
+            stt_engine_name = stt.name
             stt_res = stt.transcribe(audio_path, language=language)
         except PipelineStepError:
             raise
@@ -381,6 +383,7 @@ def run_first_three_steps(
         summary=sum_res.content,
         timings_seconds=timings,
         speaker_attribution=attribution,
+        stt_engine=stt_engine_name,
         steps={**steps_meta, "cleaner": clean_res.metadata},
     )
     (run_dir / "run_summary.json").write_text(

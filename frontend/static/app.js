@@ -58,9 +58,9 @@ document.querySelectorAll(".tab").forEach((btn) => {
 // each mode shows exactly the controls it uses; hidden controls are never
 // sent to the server.
 const MODE_CONTROLS = {
-  batch: { input: true, language: true, roster: true, target_language: true, output: false },
-  stream: { input: false, language: true, roster: false, target_language: false, output: false },
-  download: { input: true, language: false, roster: false, target_language: false, output: true },
+  batch: { input: true, language: true, roster: true, target_language: true, stt_engine: true, output: false },
+  stream: { input: false, language: true, roster: false, target_language: false, stt_engine: false, output: false },
+  download: { input: true, language: false, roster: false, target_language: false, stt_engine: false, output: true },
 };
 
 function applyModeVisibility() {
@@ -70,6 +70,7 @@ function applyModeVisibility() {
   $("ctl-language").hidden = !visible.language;
   $("ctl-roster").hidden = !visible.roster;
   $("ctl-target-language").hidden = !visible.target_language;
+  $("ctl-stt-engine").hidden = !visible.stt_engine;
   $("ctl-output").hidden = !visible.output;
 }
 
@@ -87,6 +88,7 @@ $("launch-form").addEventListener("submit", async (ev) => {
     language: visible.language ? $("launch-language").value.trim() || null : null,
     roster: visible.roster ? $("launch-roster").value.trim() || null : null,
     target_language: visible.target_language ? $("launch-target-language").value : null,
+    stt_engine: visible.stt_engine ? $("launch-stt-engine").value : null,
     output: visible.output ? $("launch-output").value.trim() || null : null,
   };
   try {

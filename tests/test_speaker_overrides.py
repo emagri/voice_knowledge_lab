@@ -80,7 +80,7 @@ class TestRegeneration(RunDirFixture):
         run_dir = self.make_run_dir()
         bombs = {}
         for name in (
-            "SpeechToTextEngine",
+            "build_stt_engine",
             "TranscriptCleaner",
             "TextSummarizer",
             "run_diarization",

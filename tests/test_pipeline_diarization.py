@@ -48,11 +48,22 @@ FAKE_SEGMENTS = [
 
 
 class StubSTTEngine:
+    name = "stub"
+
     def __init__(self, model_size, device, compute_type, slice_seconds=180.0):
         pass
 
     def transcribe(self, audio_path, language=None):
         return BatchSttResult(segments=list(FAKE_SEGMENTS), elapsed_seconds=0.1)
+
+
+def _stt_engine_factory(stt_stub):
+    """Factory standing in for pipeline.build_stt_engine (stub engine)."""
+
+    def factory(stt_cfg):
+        return stt_stub(model_size="tiny", device="cpu", compute_type="int8")
+
+    return factory
 
 
 class StubCleaner:
@@ -107,7 +118,7 @@ class PipelineDiarizationTestBase(unittest.TestCase):
     def run_pipeline(self, roster_path=None, **stubs):
         with mock.patch.multiple(
             "voice_knowledge_lab.pipeline",
-            SpeechToTextEngine=stubs.get("stt", StubSTTEngine),
+            build_stt_engine=_stt_engine_factory(stubs.get("stt", StubSTTEngine)),
             TranscriptCleaner=stubs.get("cleaner", StubCleaner),
             TextSummarizer=stubs.get("summarizer", StubSummarizer),
             create=True,
@@ -260,6 +271,8 @@ class TestRosterWithDetectionDisabled(PipelineDiarizationTestBase):
 class StraddlingSegmentSTTEngine:
     """One word-timed segment covering two speakers (the 78% case)."""
 
+    name = "stub"
+
     def __init__(self, model_size, device, compute_type, slice_seconds=180.0):
         pass
 
@@ -294,7 +307,7 @@ class TestStraddlingSegmentSplit(PipelineDiarizationTestBase):
         ]
         with mock.patch.multiple(
             "voice_knowledge_lab.pipeline",
-            SpeechToTextEngine=StraddlingSegmentSTTEngine,
+            build_stt_engine=_stt_engine_factory(StraddlingSegmentSTTEngine),
             TranscriptCleaner=StubCleaner,
             TextSummarizer=StubSummarizer,
             create=True,

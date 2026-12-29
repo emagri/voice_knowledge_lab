@@ -1,9 +1,21 @@
 stt:
+  engine: "faster-whisper"  # batch transcription engine: "faster-whisper" or
+                            # "tinyasr" (override with --stt-engine; batch
+                            # mode only - streaming stays on faster-whisper).
+                            # "tinyasr" needs the optional extra: uv sync --extra tinyasr
   model_size: "small"       # tiny, base, small, medium, large-v3, or a local
                             # directory path (e.g. /mnt/LLMs/models/faster-whisper-small)
                             # "small" is noticeably better on Italian proper nouns & loanwords than "base"
   device: "cpu"
   compute_type: "int8"      # fast on CPU without dedicated AI accelerators
+  tinyasr:                  # TinyASR engine settings (engine: tinyasr)
+    language: "it"          # one language per run (no auto-detection); must
+                            # be in the selected model pack
+    # model: "en-es-it-pt"  # language pack (default en-es-it-pt: en/es/it/pt;
+                            # a language outside it selects the pack containing it)
+    # local_model_dir: null # air-gapped runs: directory with <pack>.tzf.gz + silero_vad.onnx
+    # offline: false        # never download; require a warm cache or local files
+    # threads: 1            # inference threads
   slice_seconds: 180        # long files are transcribed in slices of this length, cut at VAD
                             # silence gaps; keeps faster-whisper's feature normalization local
                             # per slice (quiet content on long dynamic recordings was being

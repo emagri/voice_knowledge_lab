@@ -98,6 +98,7 @@ class LaunchRequest(BaseModel):
     language: str | None = None
     roster: str | None = None
     target_language: str | None = None
+    stt_engine: str | None = None
     output: str | None = None
 
 
@@ -113,6 +114,11 @@ def _build_cmd(req: LaunchRequest) -> list[str]:
     if req.mode == "stream":
         if req.input:
             raise HTTPException(status_code=400, detail="Stream mode takes no input")
+        if req.stt_engine:
+            raise HTTPException(
+                status_code=400,
+                detail="Stream mode takes no --stt-engine (streaming stays on faster-whisper)",
+            )
         cmd += ["--mode", "stream"]
         if req.language:
             cmd += ["--language", req.language]
@@ -120,6 +126,10 @@ def _build_cmd(req: LaunchRequest) -> list[str]:
     if not req.input:
         raise HTTPException(status_code=400, detail=f"{req.mode} mode requires an input")
     if req.mode == "download":
+        if req.stt_engine:
+            raise HTTPException(
+                status_code=400, detail="Download mode takes no --stt-engine"
+            )
         cmd += ["--mode", "download", req.input]
         if req.output:
             cmd += ["--output", req.output]
@@ -132,6 +142,8 @@ def _build_cmd(req: LaunchRequest) -> list[str]:
         cmd += ["--roster", req.roster]
     if req.target_language:
         cmd += ["--target-language", req.target_language]
+    if req.stt_engine:
+        cmd += ["--stt-engine", req.stt_engine]
     return cmd
 
 

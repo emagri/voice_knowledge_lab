@@ -1,0 +1,17 @@
+{
+  "audio": "data/samples/Il_brumale_Carduccian_Dannunziano.mp3",
+  "language": "it",
+  "tinyasr": {
+    "model_load_seconds": 0.32,
+    "transcribe_seconds": 18.25,
+    "word_count": 1974,
+    "char_count": 11675
+  },
+  "whisper_small_int8": {
+    "model_load_seconds": 0.82,
+    "transcribe_seconds": 150.72,
+    "segment_count": 216,
+    "word_count": 2084,
+    "char_count": 11665
+  }
+}

@@ -111,7 +111,7 @@ class TestFakeDiarizationRun(unittest.TestCase):
         fake_pyannote.audio = fake_audio
 
         patches = [
-            mock.patch("faster_whisper.audio.decode_audio", return_value=self.audio),
+            mock.patch("voice_knowledge_lab.audio_io.decode_audio", return_value=self.audio),
             mock.patch.dict(
                 sys.modules,
                 {"torch": fake_torch, "pyannote": fake_pyannote, "pyannote.audio": fake_audio},

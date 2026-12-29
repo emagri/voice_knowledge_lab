@@ -11,6 +11,7 @@ from .media_resolver import (
     resolve_media_to_mp3,
 )
 from .pipeline import load_config, run_first_three_steps
+from .stt import STT_ENGINES
 from .schemas import PipelineStepError
 from .speaker_overrides import CorrectionError, apply_corrections
 from .streaming_pipeline import run_streaming_pipeline
@@ -22,7 +23,7 @@ from .streaming_pipeline import run_streaming_pipeline
 MODE_TABLE = {
     "batch": {
         "input": "required",  # a file/text/URL path
-        "options": ("language", "roster", "target_language"),
+        "options": ("language", "roster", "target_language", "stt_engine"),
     },
     "stream": {
         "input": "none",  # the source comes from the configuration
@@ -46,6 +47,7 @@ def _validate_mode(parser: argparse.ArgumentParser, args: argparse.Namespace) ->
         "language": args.language is not None,
         "roster": args.roster is not None,
         "target_language": args.target_language is not None,
+        "stt_engine": args.stt_engine is not None,
         "output": args.output is not None,
     }
     for option, given in provided.items():
@@ -115,6 +117,16 @@ def main() -> None:
         help=(
             "Language of the summary for batch runs (default: en). "
             "Transcription and cleaning stay in the input's original language."
+        ),
+    )
+    parser.add_argument(
+        "--stt-engine",
+        choices=STT_ENGINES,
+        default=None,
+        help=(
+            "Batch transcription engine (faster-whisper or tinyasr; default: "
+            "stt.engine from the config). Batch mode only - rejected in "
+            "stream and download modes; streaming stays on faster-whisper."
         ),
     )
     parser.add_argument(
@@ -220,6 +232,7 @@ def main() -> None:
             language=args.language,
             roster_path=args.roster,
             target_language=args.target_language,
+            stt_engine=args.stt_engine,
         )
     except PipelineStepError as exc:
         where = f"step '{exc.step_name}'"

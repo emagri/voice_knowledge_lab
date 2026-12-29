@@ -46,9 +46,10 @@ def run_diarization(
     Raises :class:`DiarizationUnavailableError` when the dependencies, the
     credential, or the model cannot produce spans.
     """
+    from .audio_io import decode_audio  # core dependency, light import
+
     try:
         import torch  # noqa: PLC0415 - lazy by design (see module docstring)
-        from faster_whisper.audio import decode_audio
         from pyannote.audio import Pipeline
     except ImportError as exc:
         raise DiarizationUnavailableError(

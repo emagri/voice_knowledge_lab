@@ -36,7 +36,9 @@ MINIMAL_CONFIG = {
 
 
 class StubSTTEngine:
-    """Replaces SpeechToTextEngine: no model loading."""
+    """Replaces the STT engine: no model loading."""
+
+    name = "stub"
 
     def __init__(self, model_size, device, compute_type, slice_seconds=180.0):
         pass
@@ -48,6 +50,15 @@ class StubSTTEngine:
             ],
             elapsed_seconds=0.1,
         )
+
+
+def _stt_engine_factory(stt_stub):
+    """Factory standing in for pipeline.build_stt_engine (stub engine)."""
+
+    def factory(stt_cfg):
+        return stt_stub(model_size="tiny", device="cpu", compute_type="int8")
+
+    return factory
 
 
 class StubCleaner:
@@ -94,7 +105,7 @@ class IncrementalPersistenceTestBase(unittest.TestCase):
     def run_pipeline(self, **stubs):
         with mock.patch.multiple(
             "voice_knowledge_lab.pipeline",
-            SpeechToTextEngine=stubs.get("stt", StubSTTEngine),
+            build_stt_engine=_stt_engine_factory(stubs.get("stt", StubSTTEngine)),
             TranscriptCleaner=stubs.get("cleaner", StubCleaner),
             TextSummarizer=stubs.get("summarizer", StubSummarizer),
             create=True,
