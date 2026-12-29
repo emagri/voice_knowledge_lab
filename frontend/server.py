@@ -236,13 +236,25 @@ def _validate_run_id(run_id: str) -> Path:
     return run_dir
 
 
+MANUAL_CLEANED_FILENAME = "03_manual_cleaned_turns.json"
+
+
+def _read_cleaned_json(path: Path) -> list[dict]:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if isinstance(data, list):
+        return data
+    return data.get("turns", [])
+
+
 def _load_turns(run_dir: Path) -> tuple[list[dict], str]:
+    # The manual-cleaned view wins when present (change
+    # add-manual-text-editing): it is the final artifact of the run.
+    manual = run_dir / MANUAL_CLEANED_FILENAME
+    if manual.exists():
+        return _read_cleaned_json(manual), "manual-cleaned"
     cleaned = run_dir / "02_cleaned_turns.json"
     if cleaned.exists():
-        data = json.loads(cleaned.read_text(encoding="utf-8"))
-        if isinstance(data, list):
-            return data, "cleaned"
-        return data.get("turns", []), "cleaned"
+        return _read_cleaned_json(cleaned), "cleaned"
     raw = run_dir / "01_raw_turns.jsonl"
     if raw.exists():
         turns = [
@@ -252,6 +264,22 @@ def _load_turns(run_dir: Path) -> tuple[list[dict], str]:
         ]
         return turns, "raw"
     raise HTTPException(status_code=404, detail="No turns available for this run")
+
+
+def _optional_turn_list(run_dir: Path, filename: str) -> list[dict] | None:
+    path = run_dir / filename
+    if not path.exists():
+        return None
+    try:
+        if filename.endswith(".jsonl"):
+            return [
+                json.loads(line)
+                for line in path.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+        return _read_cleaned_json(path)
+    except (json.JSONDecodeError, OSError):
+        return None
 
 
 @app.get("/api/runs/{run_id}/turns")
@@ -265,21 +293,31 @@ def get_turns(run_id: str) -> dict:
         "kind": triage["kind"] if triage else None,
         "tags": triage["tags"] if triage else [],
         "turns": turns,
+        # Run artifacts for the per-turn change popup (word-level diffs are
+        # computed client-side); None when the artifact is absent.
+        "raw_turns": _optional_turn_list(run_dir, "01_raw_turns.jsonl"),
+        "cleaned_turns": _optional_turn_list(run_dir, "02_cleaned_turns.json"),
+        "manual_cleaned_turns": _optional_turn_list(run_dir, MANUAL_CLEANED_FILENAME),
     }
 
 
 class CorrectRequest(BaseModel):
-    merges: list[str]
+    merges: list[str] = []
+    edits: list[str] = []
 
 
 @app.post("/api/runs/{run_id}/correct")
 def correct_run(run_id: str, req: CorrectRequest) -> dict:
     run_dir = _validate_run_id(run_id)
-    if not req.merges:
-        raise HTTPException(status_code=400, detail="At least one merge is required")
+    if not req.merges and not req.edits:
+        raise HTTPException(
+            status_code=400, detail="At least one merge or edit is required"
+        )
     cmd = list(CLI_ENTRY) + ["--correct-run", str(run_dir)]
     for pair in req.merges:
         cmd += ["--merge", pair]
+    for item in req.edits:
+        cmd += ["--edit-turn", item]
     proc = subprocess.run(cmd, cwd=PROJECT_ROOT, capture_output=True, text=True)
     if proc.returncode != 0:
         raise HTTPException(status_code=422, detail=proc.stderr.strip() or proc.stdout.strip())

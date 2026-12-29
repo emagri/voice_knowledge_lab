@@ -163,3 +163,106 @@ button {
   border-radius: 4px;
   padding: 0.3rem;
 }
+
+/* Per-turn controls, inline editing, and the change popup
+   (change add-manual-text-editing). */
+.turn .meta {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.turn-controls { margin-left: auto; display: flex; gap: 0.3rem; }
+
+.turn-btn {
+  background: none;
+  color: var(--accent);
+  border: 1px solid #2a2e35;
+  border-radius: 4px;
+  padding: 0.05rem 0.45rem;
+  font-size: 0.7rem;
+  font-weight: 400;
+  justify-self: auto;
+}
+
+.turn-btn:hover { border-color: var(--accent); }
+
+.turn-edit { display: grid; gap: 0.35rem; margin-top: 0.25rem; }
+
+.turn-edit textarea {
+  background: #14161a;
+  border: 1px solid #2a2e35;
+  border-radius: 4px;
+  color: var(--text);
+  font: inherit;
+  padding: 0.4rem;
+  resize: vertical;
+}
+
+.turn-edit-actions { display: flex; gap: 0.4rem; }
+.turn-edit-actions button { padding: 0.25rem 0.7rem; font-size: 0.8rem; }
+
+#diff-modal { position: fixed; inset: 0; z-index: 10; }
+
+#diff-modal-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.55);
+}
+
+#diff-modal-box {
+  position: relative;
+  margin: 8vh auto;
+  max-width: 720px;
+  max-height: 80vh;
+  overflow-y: auto;
+  background: var(--panel);
+  border: 1px solid #2a2e35;
+  border-radius: 8px;
+  padding: 1rem;
+}
+
+#diff-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+}
+
+#diff-modal-header h3 { font-size: 0.95rem; margin: 0; }
+
+#diff-modal-close {
+  background: none;
+  color: var(--muted);
+  font-size: 1.2rem;
+  padding: 0 0.4rem;
+}
+
+.diff-section {
+  border-left: 3px solid var(--muted);
+  padding: 0.25rem 0.6rem;
+  margin-bottom: 0.75rem;
+}
+
+/* Clean and manual-clean changes are distinctly marked. */
+.diff-section.clean { border-left-color: var(--accent); }
+.diff-section.manual { border-left-color: #e0a458; }
+
+.diff-section h4 {
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin: 0 0 0.3rem;
+}
+
+.diff-body { font-size: 0.9rem; line-height: 1.5; }
+.diff-equal { color: var(--muted); }
+.diff-del {
+  color: var(--error);
+  text-decoration: line-through;
+  background: rgba(242, 139, 130, 0.12);
+}
+.diff-ins {
+  color: #81c995;
+  background: rgba(129, 201, 149, 0.12);
+}

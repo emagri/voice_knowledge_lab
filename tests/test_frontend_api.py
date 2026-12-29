@@ -325,6 +325,89 @@ class CorrectApiTest(unittest.TestCase):
 
 
 @unittest.skipUnless(FASTAPI_AVAILABLE, "frontend extra not installed")
+class ManualTextEditApiTest(unittest.TestCase):
+    """add-manual-text-editing tasks 2.1-2.3: the server proxies the CLI's
+    --correct-run --edit-turn pair, prefers the manual-cleaned view, and
+    exposes the run artifacts the change popup diffs."""
+
+    def setUp(self):
+        self.client = TestClient(server.app)
+        self._tmp = tempfile.TemporaryDirectory()
+        self.runs_root = Path(self._tmp.name) / "runs"
+        self.runs_root.mkdir()
+        patch = mock.patch.object(server, "RUNS_DIR", self.runs_root)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.addCleanup(self._tmp.cleanup)
+
+        self.run_id = "20990101_000002_edit"
+        self.run_dir = self.runs_root / self.run_id
+        self.run_dir.mkdir()
+        self.raw = [
+            {"index": 0, "start_seconds": 0.0, "end_seconds": 1.0,
+             "speaker": "SPEAKER_0", "text": "raw one"},
+            {"index": 1, "start_seconds": 1.0, "end_seconds": 2.0,
+             "speaker": "SPEAKER_1", "text": "raw two"},
+        ]
+        self.cleaned = [
+            {**t, "text": t["text"].replace("raw", "clean")} for t in self.raw
+        ]
+        (self.run_dir / "01_raw_turns.jsonl").write_text(
+            "\n".join(json.dumps(t) for t in self.raw) + "\n"
+        )
+        (self.run_dir / "02_cleaned_turns.json").write_text(json.dumps(self.cleaned))
+
+    def test_correct_run_records_text_edit_via_cli(self):
+        resp = self.client.post(
+            f"/api/runs/{self.run_id}/correct", json={"edits": ["1=edited two"]}
+        )
+        self.assertEqual(resp.status_code, 200)
+        edits = json.loads((self.run_dir / "text_edits.json").read_text())
+        self.assertEqual(edits, {"1": "edited two"})
+        view = json.loads((self.run_dir / "03_manual_cleaned_turns.json").read_text())
+        self.assertEqual([t["text"] for t in view], ["clean one", "edited two"])
+        # Evidence untouched; transcript reload reflects the edit.
+        cleaned = json.loads((self.run_dir / "02_cleaned_turns.json").read_text())
+        self.assertEqual([t["text"] for t in cleaned], ["clean one", "clean two"])
+        body = self.client.get(f"/api/runs/{self.run_id}/turns").json()
+        self.assertEqual(body["source"], "manual-cleaned")
+        self.assertEqual([t["text"] for t in body["turns"]], ["clean one", "edited two"])
+
+    def test_correct_run_out_of_range_edit_returns_error(self):
+        resp = self.client.post(
+            f"/api/runs/{self.run_id}/correct", json={"edits": ["5=x"]}
+        )
+        self.assertEqual(resp.status_code, 422)
+        self.assertFalse((self.run_dir / "text_edits.json").exists())
+        self.assertFalse((self.run_dir / "03_manual_cleaned_turns.json").exists())
+
+    def test_correct_run_empty_payload_rejected(self):
+        resp = self.client.post(f"/api/runs/{self.run_id}/correct", json={})
+        self.assertEqual(resp.status_code, 400)
+
+    def test_turns_prefer_manual_cleaned_view(self):
+        (self.run_dir / "03_manual_cleaned_turns.json").write_text(
+            json.dumps([{**t, "text": "manual"} for t in self.cleaned])
+        )
+        body = self.client.get(f"/api/runs/{self.run_id}/turns").json()
+        self.assertEqual(body["source"], "manual-cleaned")
+        self.assertEqual(body["turns"][0]["text"], "manual")
+
+    def test_turns_fall_back_to_cleaned_without_manual_view(self):
+        body = self.client.get(f"/api/runs/{self.run_id}/turns").json()
+        self.assertEqual(body["source"], "cleaned")
+        self.assertIsNone(body["manual_cleaned_turns"])
+
+    def test_turns_expose_artifact_lists_for_popup(self):
+        body = self.client.get(f"/api/runs/{self.run_id}/turns").json()
+        self.assertEqual([t["text"] for t in body["raw_turns"]], ["raw one", "raw two"])
+        self.assertEqual(
+            [t["text"] for t in body["cleaned_turns"]], ["clean one", "clean two"]
+        )
+        self.assertIsNone(body["manual_cleaned_turns"])
+
+
+@unittest.skipUnless(FASTAPI_AVAILABLE, "frontend extra not installed")
 class SttEngineArgvTest(unittest.TestCase):
     """--stt-engine argv construction and mode guards (add-stt-engine-selection)."""
 

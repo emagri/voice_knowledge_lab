@@ -169,6 +169,7 @@ async function loadRuns() {
 // ---------------------------------------------------------------------------
 
 let turns = [];
+let runArtifacts = { raw: null, cleaned: null, manual: null };
 
 async function openInspector(runId) {
   showTab("inspect");
@@ -192,6 +193,11 @@ async function openInspector(runId) {
     return;
   }
   turns = body.turns || [];
+  runArtifacts = {
+    raw: body.raw_turns || null,
+    cleaned: body.cleaned_turns || null,
+    manual: body.manual_cleaned_turns || null,
+  };
   $("turns-source-label").textContent = `(source: ${body.source})`;
   $("triage-tags").textContent = (body.tags || []).join(", ");
   // Text runs have no audio clock: no media panel, no timestamps, no seek.
@@ -218,6 +224,29 @@ function renderTranscript() {
     } else {
       meta.textContent = `${fmtTime(turn.start_seconds)}-${fmtTime(turn.end_seconds)}  ${turn.speaker}`;
     }
+    // Per-turn controls: inline text edit + change popup. stopPropagation
+    // keeps them from triggering the turn's media seek.
+    const controls = document.createElement("span");
+    controls.className = "turn-controls";
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "turn-btn";
+    editBtn.textContent = "edit";
+    editBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      startTurnEdit(div, text, turn);
+    });
+    const changesBtn = document.createElement("button");
+    changesBtn.type = "button";
+    changesBtn.className = "turn-btn";
+    changesBtn.textContent = "changes";
+    changesBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      openChangesPopup(i);
+    });
+    controls.appendChild(editBtn);
+    controls.appendChild(changesBtn);
+    meta.appendChild(controls);
     const text = document.createElement("div");
     text.textContent = turn.text;
     div.appendChild(meta);
@@ -234,6 +263,152 @@ function renderTranscript() {
     activeTurnEls.push(div);
   });
 }
+
+// ---------------------------------------------------------------------------
+// Inline per-turn text editing (manual clean)
+// ---------------------------------------------------------------------------
+
+function startTurnEdit(turnEl, textEl, turn) {
+  // Only one editor at a time; cancel any previous inline form.
+  const existing = turnEl.querySelector(".turn-edit");
+  if (existing) existing.remove();
+  const form = document.createElement("div");
+  form.className = "turn-edit";
+  const area = document.createElement("textarea");
+  area.value = turn.text;
+  area.rows = 3;
+  const actions = document.createElement("div");
+  actions.className = "turn-edit-actions";
+  const saveBtn = document.createElement("button");
+  saveBtn.type = "button";
+  saveBtn.className = "primary";
+  saveBtn.textContent = "Save";
+  const cancelBtn = document.createElement("button");
+  cancelBtn.type = "button";
+  cancelBtn.textContent = "Cancel";
+  const err = document.createElement("div");
+  err.className = "error";
+  err.hidden = true;
+  const finish = () => {
+    form.remove();
+    renderTranscript();
+  };
+  cancelBtn.addEventListener("click", finish);
+  saveBtn.addEventListener("click", async () => {
+    const newText = area.value.trim();
+    if (!newText) {
+      err.textContent = "Turn text must not be empty.";
+      err.hidden = false;
+      return;
+    }
+    if (newText === turn.text.trim()) {
+      finish();
+      return;
+    }
+    saveBtn.disabled = true;
+    const runId = $("inspector-run-id").textContent;
+    try {
+      // CLI contract: the server proxies --correct-run --edit-turn.
+      await api(`/api/runs/${encodeURIComponent(runId)}/correct`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ edits: [`${turn.index}=${newText}`] }),
+      });
+      await openInspector(runId); // transcript reloads with the edit
+    } catch (e) {
+      err.textContent = e.message;
+      err.hidden = false;
+      saveBtn.disabled = false;
+    }
+  });
+  actions.appendChild(saveBtn);
+  actions.appendChild(cancelBtn);
+  form.appendChild(area);
+  form.appendChild(actions);
+  form.appendChild(err);
+  textEl.replaceWith(form);
+  area.focus();
+}
+
+// ---------------------------------------------------------------------------
+// Per-turn change popup (clean vs manual-clean diffs)
+// ---------------------------------------------------------------------------
+
+function diffSection(title, before, after, absentNote) {
+  const section = document.createElement("div");
+  section.className = "diff-section";
+  const h = document.createElement("h4");
+  h.textContent = title;
+  section.appendChild(h);
+  const body = document.createElement("div");
+  body.className = "diff-body";
+  if (after === null) {
+    body.textContent = absentNote;
+  } else {
+    const { ops, changed } = diffTexts(before, after);
+    if (!changed) {
+      body.textContent = "no changes";
+    } else {
+      for (const op of ops) {
+        const span = document.createElement("span");
+        if (op.type === "equal") span.className = "diff-equal";
+        else if (op.type === "del") span.className = "diff-del";
+        else span.className = "diff-ins";
+        span.textContent = op.text + " ";
+        body.appendChild(span);
+      }
+    }
+  }
+  section.appendChild(body);
+  return section;
+}
+
+function openChangesPopup(turnPosition) {
+  const turn = turns[turnPosition];
+  if (!turn) return;
+  $("diff-turn-index").textContent = String(turn.index);
+  const body = $("diff-modal-body");
+  body.textContent = "";
+  const rawText = runArtifacts.raw && runArtifacts.raw[turnPosition] != null
+    ? runArtifacts.raw[turnPosition].text
+    : null;
+  const cleanedText = runArtifacts.cleaned && runArtifacts.cleaned[turnPosition] != null
+    ? runArtifacts.cleaned[turnPosition].text
+    : null;
+  const manualText = runArtifacts.manual && runArtifacts.manual[turnPosition] != null
+    ? runArtifacts.manual[turnPosition].text
+    : null;
+  // Clean step: raw vs cleaned (nothing to compare when the run has no
+  // cleaned list at all).
+  const cleanSection = diffSection(
+    "Clean step (raw \u2192 cleaned)",
+    rawText,
+    cleanedText,
+    "no cleaned list for this run"
+  );
+  cleanSection.classList.add("clean");
+  // Manual-clean step: cleaned vs manual-cleaned.
+  const manualSection = diffSection(
+    "Manual-clean step (cleaned \u2192 manual-cleaned)",
+    cleanedText != null ? cleanedText : rawText,
+    manualText,
+    "the manual-clean step changed nothing"
+  );
+  manualSection.classList.add("manual");
+  body.appendChild(cleanSection);
+  body.appendChild(manualSection);
+  $("diff-modal").hidden = false;
+}
+
+$("diff-modal-close").addEventListener("click", () => {
+  $("diff-modal").hidden = true;
+});
+$("diff-modal-backdrop").addEventListener("click", () => {
+  $("diff-modal").hidden = true;
+});
+document.addEventListener("keydown", (ev) => {
+  if (ev.key === "Escape") $("diff-modal").hidden = true;
+});
 
 // Auto-follow pauses while the user scrolls the transcript manually, so the
 // highlight never fights the scrollbar. It resumes on a turn click or after

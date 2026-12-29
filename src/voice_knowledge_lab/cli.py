@@ -13,8 +13,14 @@ from .media_resolver import (
 from .pipeline import load_config, run_first_three_steps
 from .stt import STT_ENGINES
 from .schemas import PipelineStepError
-from .speaker_overrides import CorrectionError, apply_corrections
+from .speaker_overrides import CorrectionError, apply_corrections, load_run_turns
 from .streaming_pipeline import run_streaming_pipeline
+from .text_edits import (
+    MANUAL_CLEANED_FILENAME,
+    TEXT_EDITS_FILENAME,
+    apply_manual_clean,
+    validate_edit_indices,
+)
 
 # Per-mode option table (change rationalize-modes-and-target-language):
 # each mode requires exactly the input it uses and allows only the options
@@ -144,9 +150,10 @@ def main() -> None:
         default=None,
         metavar="RUN_DIR",
         help=(
-            "Apply speaker corrections to an existing run directory (no model "
-            "calls): merge the given --merge pairs into speaker_overrides.json "
-            "and rewrite 02_cleaned_turns.json"
+            "Apply post-hoc corrections to an existing run directory (no model "
+            "calls): --merge pairs into speaker_overrides.json (rewriting "
+            "02_cleaned_turns.json) and/or --edit-turn text edits into "
+            "text_edits.json (regenerating 03_manual_cleaned_turns.json)"
         ),
     )
     parser.add_argument(
@@ -159,10 +166,22 @@ def main() -> None:
             "the same person (e.g. --merge SPEAKER_01=SPEAKER_02). Repeatable."
         ),
     )
+    parser.add_argument(
+        "--edit-turn",
+        action="append",
+        default=[],
+        metavar="N=TEXT",
+        help=(
+            'Manual text correction for --correct-run: replace the text of '
+            'turn N (e.g. --edit-turn 3="corrected words"). Records the edit '
+            "in text_edits.json and regenerates 03_manual_cleaned_turns.json. "
+            "Repeatable."
+        ),
+    )
     args = parser.parse_args()
 
-    # Speaker correction operates on an existing run directory, outside the
-    # mode system: it takes precedence and the mode does not apply to it.
+    # Post-hoc corrections operate on an existing run directory, outside the
+    # mode system: they take precedence and the mode does not apply to them.
     if args.correct_run is not None:
         pairs: dict[str, str] = {}
         for item in args.merge:
@@ -170,15 +189,56 @@ def main() -> None:
                 parser.error(f"--merge expects OLD=CANONICAL, got {item!r}")
             old, canonical = item.split("=", 1)
             pairs[old.strip()] = canonical.strip()
-        if not pairs:
-            parser.error("--correct-run requires at least one --merge OLD=CANONICAL")
-        try:
-            corrected, overrides = apply_corrections(args.correct_run, pairs)
-        except CorrectionError as exc:
-            print(f"ERROR: {exc}", file=sys.stderr)
-            raise SystemExit(1)
-        print(f"Corrected {len(corrected)} turns in: {args.correct_run}")
-        print(f"Active overrides: {overrides}")
+        edits: dict[str, str] = {}
+        for item in args.edit_turn:
+            if "=" not in item:
+                parser.error(f"--edit-turn expects N=TEXT, got {item!r}")
+            index, text = item.split("=", 1)
+            index = index.strip()
+            if not index.isdigit():
+                parser.error(
+                    f"--edit-turn expects a non-negative integer turn index, "
+                    f"got {index!r}"
+                )
+            edits[index] = text.strip()
+        if not pairs and not edits:
+            parser.error(
+                "--correct-run requires at least one --merge OLD=CANONICAL "
+                "or --edit-turn N=TEXT"
+            )
+        # Validate the text edits against the run before applying anything, so
+        # a rejected edit (out-of-range index) leaves every artifact untouched
+        # even when --merge pairs are applied in the same invocation.
+        if edits:
+            try:
+                raw_turns, cleaned_turns = load_run_turns(args.correct_run)
+                validate_edit_indices(
+                    edits, len(cleaned_turns) if cleaned_turns else len(raw_turns)
+                )
+            except CorrectionError as exc:
+                print(f"ERROR: {exc}", file=sys.stderr)
+                raise SystemExit(1)
+        if pairs:
+            try:
+                corrected, overrides = apply_corrections(args.correct_run, pairs)
+            except CorrectionError as exc:
+                print(f"ERROR: {exc}", file=sys.stderr)
+                raise SystemExit(1)
+            print(f"Corrected {len(corrected)} turns in: {args.correct_run}")
+            print(f"Active overrides: {overrides}")
+        if edits:
+            try:
+                manual_turns, recorded = apply_manual_clean(args.correct_run, edits)
+            except CorrectionError as exc:
+                print(f"ERROR: {exc}", file=sys.stderr)
+                raise SystemExit(1)
+            for index in edits:
+                print(f"Recorded edit for turn {index}: {recorded[index]!r}")
+            print(
+                f"Recorded {len(recorded)} text edit(s) in {TEXT_EDITS_FILENAME}; "
+                f"regenerated {MANUAL_CLEANED_FILENAME} ({len(manual_turns)} turns) "
+                f"in: {args.correct_run}"
+            )
         return
 
     _validate_mode(parser, args)

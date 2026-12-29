@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Voice Knowledge Lab</title>
-  <link rel="stylesheet" href="style.css?v=2">
+  <link rel="stylesheet" href="style.css?v=3">
 </head>
 <body>
   <header>
@@ -92,6 +92,18 @@
     </section>
   </main>
 
-  <script src="app.js?v=2"></script>
+  <div id="diff-modal" hidden>
+    <div id="diff-modal-backdrop"></div>
+    <div id="diff-modal-box" role="dialog" aria-labelledby="diff-modal-title">
+      <div id="diff-modal-header">
+        <h3 id="diff-modal-title">Turn changes — turn <span id="diff-turn-index"></span></h3>
+        <button type="button" id="diff-modal-close" aria-label="Close">&times;</button>
+      </div>
+      <div id="diff-modal-body"></div>
+    </div>
+  </div>
+
+  <script src="diff.js?v=1"></script>
+  <script src="app.js?v=3"></script>
 </body>
 </html>
