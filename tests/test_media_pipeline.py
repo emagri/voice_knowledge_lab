@@ -132,20 +132,27 @@ class MediaPipelineTest(unittest.TestCase):
         self.assertEqual(result.input_kind, "url")
         self.assertEqual(result.source_url, "https://example.com/watch?v=1")
 
-    def test_local_file_input_is_untouched(self):
+    def test_local_file_input_is_copied_into_the_run_dir(self):
+        # Change add-frontend-launch-status-ux: local media inputs are
+        # copied verbatim to 00_audio<suffix> so every media run has a
+        # playable artifact; the resolver never runs for local inputs.
         resolver = fake_resolver()
+        input_path = Path(self.tmp.name) / "x.wav"
+        input_path.write_bytes(b"RIFFfake-bytes")
         with mock.patch.object(pipeline_module, "resolve_media_to_mp3", resolver):
             result, run_dir = pipeline_module.run_first_three_steps(
-                audio_path="data/samples/x.wav", config_path=str(self.config_path)
+                audio_path=str(input_path), config_path=str(self.config_path)
             )
 
         self.assertEqual(resolver.calls, [])
-        names = sorted(p.name for p in run_dir.iterdir())
-        self.assertNotIn("00_audio.mp3", names)
-        self.assertEqual(self.decoded_paths, ["data/samples/x.wav"])
+        copied = run_dir / "00_audio.wav"
+        self.assertEqual(copied.read_bytes(), b"RIFFfake-bytes")
+        # STT consumed the copy, not the original.
+        self.assertEqual(self.decoded_paths, [copied])
         summary = json.loads((run_dir / "run_summary.json").read_text())
         self.assertEqual(summary["input_kind"], "file")
         self.assertIsNone(summary["source_url"])
+        self.assertEqual(summary["audio_path"], str(copied))
         self.assertEqual(result.input_kind, "file")
 
     def test_url_resolution_failure_keeps_run_dir(self):

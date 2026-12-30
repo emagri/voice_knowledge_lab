@@ -266,3 +266,19 @@ button {
   color: #81c995;
   background: rgba(129, 201, 149, 0.12);
 }
+
+/* Run status panel (change add-frontend-launch-status-ux) */
+.status-facts div {
+  font-size: 0.85rem;
+  white-space: pre-wrap;
+  word-break: break-all;
+  margin: 0.15rem 0;
+}
+#status-progress {
+  font-size: 0.85rem;
+  margin: 0.4rem 0;
+}
+#status-progress .status-total {
+  font-weight: 600;
+  margin-top: 0.25rem;
+}

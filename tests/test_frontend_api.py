@@ -162,6 +162,37 @@ class BrowsingApiTest(unittest.TestCase):
         self.assertIsNone(entry["kind"])
         self.assertEqual(entry["tags"], [])
 
+    def test_audio_artifact_globs_beyond_mp3(self):
+        """Change add-frontend-launch-status-ux: local runs copy the input
+        with its own extension; the artifact is discovered by glob."""
+        wav_run = self.runs_root / "20990101_000002_wav"
+        wav_run.mkdir()
+        (wav_run / "00_audio.wav").write_bytes(b"RIFFx")
+        entry = next(
+            r for r in self.client.get("/api/runs").json()["runs"]
+            if r["id"] == wav_run.name
+        )
+        self.assertTrue(entry["has_audio"])
+        self.assertEqual(entry["audio_file"], "00_audio.wav")
+
+    def test_text_run_has_no_audio_artifact(self):
+        text_run = self.runs_root / "20990101_000003_notext"
+        text_run.mkdir()
+        (text_run / "02_cleaned_turns.json").write_text(json.dumps([]))
+        entry = next(
+            r for r in self.client.get("/api/runs").json()["runs"]
+            if r["id"] == text_run.name
+        )
+        self.assertFalse(entry["has_audio"])
+        self.assertIsNone(entry["audio_file"])
+        body = self.client.get(f"/api/runs/{text_run.name}/turns").json()
+        self.assertIsNone(body["audio_file"])
+
+    def test_turns_report_audio_file(self):
+        (self.run_dir / "02_cleaned_turns.json").write_text(json.dumps([]))
+        body = self.client.get(f"/api/runs/{self.run_id}/turns").json()
+        self.assertEqual(body["audio_file"], "00_audio.mp3")
+
 
 @unittest.skipUnless(FASTAPI_AVAILABLE, "frontend extra not installed")
 class LaunchStatusTest(unittest.TestCase):
@@ -278,6 +309,95 @@ class LaunchStatusTest(unittest.TestCase):
     def test_batch_without_input_rejected(self):
         resp = self.client.post("/api/runs", json={"mode": "batch"})
         self.assertEqual(resp.status_code, 400)
+
+    def test_diarization_flag_in_batch_argv(self):
+        resp = self.client.post(
+            "/api/runs", json={"input": "x.wav", "diarization": "off"}
+        )
+        self.assertEqual(resp.status_code, 202)
+        command = resp.json()["command"]
+        self.assertEqual(command[command.index("--diarization") + 1], "off")
+        wait_status(self.client, lambda b: not b["active"] and b["exit_code"] is not None)
+
+    def test_diarization_rejected_in_stream_and_download(self):
+        self.assertEqual(
+            self.client.post(
+                "/api/runs", json={"mode": "stream", "diarization": "on"}
+            ).status_code,
+            400,
+        )
+        self.assertEqual(
+            self.client.post(
+                "/api/runs",
+                json={"mode": "download", "input": "https://x.test/v", "diarization": "on"},
+            ).status_code,
+            400,
+        )
+
+    def test_status_reports_parameters_command_triage_and_progress(self):
+        """Change add-frontend-launch-status-ux: the status payload carries
+        the launch facts and the run-directory signals."""
+        resp = self.client.post(
+            "/api/runs", json={"input": "x.wav", "language": "it"}
+        )
+        self.assertEqual(resp.status_code, 202)
+        wait_status(self.client, lambda b: not b["active"] and b["exit_code"] is not None)
+        # The stub run directory now carries triage and progress records.
+        stub_run = self.runs_root / "stub_run"
+        (stub_run / "triage.json").write_text(
+            json.dumps({"kind": "media", "tags": ["input:media", "source:file"]})
+        )
+        (stub_run / "progress.json").write_text(
+            json.dumps(
+                {"steps": [{"name": "stt", "state": "done", "seconds": 1.5}]}
+            )
+        )
+        body = self.client.get("/api/status").json()
+        self.assertEqual(body["parameters"]["input"], "x.wav")
+        self.assertIn("--language", body["command"])
+        self.assertEqual(body["triage"]["kind"], "media")
+        self.assertEqual(body["progress"]["steps"][0]["name"], "stt")
+
+    def test_status_omits_missing_triage_and_progress(self):
+        self.client.post("/api/runs", json={"input": "x.wav"})
+        wait_status(self.client, lambda b: not b["active"] and b["exit_code"] is not None)
+        body = self.client.get("/api/status").json()
+        self.assertIsNone(body["triage"])
+        self.assertIsNone(body["progress"])
+
+
+@unittest.skipUnless(FASTAPI_AVAILABLE, "frontend extra not installed")
+class EnvApiTest(unittest.TestCase):
+    """GET /api/env (change add-frontend-launch-status-ux): availability
+    probes run as subprocesses and are cached per server lifetime."""
+
+    def setUp(self):
+        self.client = TestClient(server.app)
+        self._saved = dict(server._ENV_CACHE)
+        server._ENV_CACHE.clear()
+
+        def restore():
+            server._ENV_CACHE.clear()
+            server._ENV_CACHE.update(self._saved)
+
+        self.addCleanup(restore)
+
+    def test_env_reports_probe_results(self):
+        results = {"import tinyasr": True, "import torch, pyannote.audio": False}
+        with mock.patch.object(
+            server, "_probe_import", side_effect=lambda code: results[code]
+        ) as probe:
+            body = self.client.get("/api/env").json()
+        self.assertEqual(body, {"tinyasr": True, "diarization": False})
+        self.assertEqual(probe.call_count, 2)
+        # Cached: a second call does not re-probe.
+        body = self.client.get("/api/env").json()
+        self.assertEqual(probe.call_count, 2)
+
+    def test_probe_failure_reads_as_unavailable(self):
+        with mock.patch.object(server, "_probe_import", return_value=False):
+            body = self.client.get("/api/env").json()
+        self.assertEqual(body, {"tinyasr": False, "diarization": False})
 
 
 @unittest.skipUnless(FASTAPI_AVAILABLE, "frontend extra not installed")

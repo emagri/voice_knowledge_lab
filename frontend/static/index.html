@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Voice Knowledge Lab</title>
-  <link rel="stylesheet" href="style.css?v=3">
+  <link rel="stylesheet" href="style.css?v=4">
 </head>
 <body>
   <header>
@@ -50,6 +50,12 @@
             <option value="tinyasr">TinyASR</option>
           </select>
         </label>
+        <label id="ctl-diarization">Diarization
+          <select id="launch-diarization">
+            <option value="on" selected>On</option>
+            <option value="off">Off</option>
+          </select>
+        </label>
         <label id="ctl-output">Output path (optional)
           <input type="text" id="launch-output" placeholder="default: data/downloads/&lt;title&gt;.mp3">
         </label>
@@ -58,6 +64,12 @@
       <div id="launch-error" class="error" hidden></div>
       <div id="status-section" hidden>
         <h2>Run status</h2>
+        <div id="status-facts" class="status-facts">
+          <div id="status-params" hidden></div>
+          <div id="status-command" hidden></div>
+          <div id="status-triage" hidden></div>
+        </div>
+        <div id="status-progress" hidden></div>
         <pre id="status-output"></pre>
       </div>
     </section>
@@ -104,6 +116,6 @@
   </div>
 
   <script src="diff.js?v=1"></script>
-  <script src="app.js?v=3"></script>
+  <script src="app.js?v=4"></script>
 </body>
 </html>

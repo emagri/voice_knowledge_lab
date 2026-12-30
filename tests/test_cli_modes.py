@@ -79,6 +79,7 @@ class TestBatchMode(CliModeTest):
             roster_path="roster.json",
             target_language="en",
             stt_engine=None,
+            diarization=None,
         )
 
     def test_mode_is_default_batch(self):
@@ -177,6 +178,34 @@ class TestDownloadMode(CliModeTest):
         code, _, err = self.run_cli(URL, "--mode", "download", "--target-language", "it")
         self.assertEqual(code, 2)
         self.assertIn("--target-language does not apply to --mode download", err)
+
+
+class TestDiarizationFlag(CliModeTest):
+    """--diarization on/off (change add-frontend-launch-status-ux): accepted
+    in batch mode and threaded to the pipeline; rejected elsewhere."""
+
+    def test_batch_accepts_and_threads_flag(self):
+        with mock.patch.object(
+            cli, "run_first_three_steps", return_value=(mock.Mock(), Path("d"))
+        ) as run_batch:
+            code, _, _ = self.run_cli("in.wav", "--diarization", "off")
+        self.assertEqual(code, 0)
+        self.assertEqual(run_batch.call_args.kwargs["diarization"], "off")
+
+    def test_invalid_value_rejected(self):
+        code, _, err = self.run_cli("in.wav", "--diarization", "maybe")
+        self.assertEqual(code, 2)
+        self.assertIn("invalid choice", err)
+
+    def test_stream_rejects_flag(self):
+        code, _, err = self.run_cli("--mode", "stream", "--diarization", "on")
+        self.assertEqual(code, 2)
+        self.assertIn("--diarization does not apply to --mode stream", err)
+
+    def test_download_rejects_flag(self):
+        code, _, err = self.run_cli(URL, "--mode", "download", "--diarization", "on")
+        self.assertEqual(code, 2)
+        self.assertIn("--diarization does not apply to --mode download", err)
 
 
 class TestModeBogus(CliModeTest):

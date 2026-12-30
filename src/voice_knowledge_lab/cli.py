@@ -29,7 +29,13 @@ from .text_edits import (
 MODE_TABLE = {
     "batch": {
         "input": "required",  # a file/text/URL path
-        "options": ("language", "roster", "target_language", "stt_engine"),
+        "options": (
+            "language",
+            "roster",
+            "target_language",
+            "stt_engine",
+            "diarization",
+        ),
     },
     "stream": {
         "input": "none",  # the source comes from the configuration
@@ -54,6 +60,7 @@ def _validate_mode(parser: argparse.ArgumentParser, args: argparse.Namespace) ->
         "roster": args.roster is not None,
         "target_language": args.target_language is not None,
         "stt_engine": args.stt_engine is not None,
+        "diarization": args.diarization is not None,
         "output": args.output is not None,
     }
     for option, given in provided.items():
@@ -133,6 +140,15 @@ def main() -> None:
             "Batch transcription engine (faster-whisper or tinyasr; default: "
             "stt.engine from the config). Batch mode only - rejected in "
             "stream and download modes; streaming stays on faster-whisper."
+        ),
+    )
+    parser.add_argument(
+        "--diarization",
+        choices=("on", "off"),
+        default=None,
+        help=(
+            "Speaker diarization for the batch run, overriding the "
+            "configuration's diarization.enabled setting. Batch mode only."
         ),
     )
     parser.add_argument(
@@ -293,6 +309,7 @@ def main() -> None:
             roster_path=args.roster,
             target_language=args.target_language,
             stt_engine=args.stt_engine,
+            diarization=args.diarization,
         )
     except PipelineStepError as exc:
         where = f"step '{exc.step_name}'"

@@ -44,6 +44,10 @@ class LaunchState:
     finished_at: float | None = None
     exit_code: int | None = None
     source_url: str | None = None
+    # Launch facts for the status panel (change add-frontend-launch-status-ux):
+    # the parameters the user set and the exact CLI argv invoked.
+    parameters: dict | None = None
+    command: list[str] | None = None
 
 
 _state = LaunchState()
@@ -99,6 +103,7 @@ class LaunchRequest(BaseModel):
     roster: str | None = None
     target_language: str | None = None
     stt_engine: str | None = None
+    diarization: str | None = None  # "on" | "off" (batch mode only)
     output: str | None = None
 
 
@@ -119,6 +124,10 @@ def _build_cmd(req: LaunchRequest) -> list[str]:
                 status_code=400,
                 detail="Stream mode takes no --stt-engine (streaming stays on faster-whisper)",
             )
+        if req.diarization:
+            raise HTTPException(
+                status_code=400, detail="Stream mode takes no --diarization"
+            )
         cmd += ["--mode", "stream"]
         if req.language:
             cmd += ["--language", req.language]
@@ -129,6 +138,10 @@ def _build_cmd(req: LaunchRequest) -> list[str]:
         if req.stt_engine:
             raise HTTPException(
                 status_code=400, detail="Download mode takes no --stt-engine"
+            )
+        if req.diarization:
+            raise HTTPException(
+                status_code=400, detail="Download mode takes no --diarization"
             )
         cmd += ["--mode", "download", req.input]
         if req.output:
@@ -144,6 +157,8 @@ def _build_cmd(req: LaunchRequest) -> list[str]:
         cmd += ["--target-language", req.target_language]
     if req.stt_engine:
         cmd += ["--stt-engine", req.stt_engine]
+    if req.diarization:
+        cmd += ["--diarization", req.diarization]
     return cmd
 
 
@@ -169,6 +184,8 @@ def launch_run(req: LaunchRequest) -> JSONResponse:
         _state.finished_at = None
         _state.exit_code = None
         _state.source_url = req.input if req.mode != "stream" else None
+        _state.parameters = req.model_dump(exclude_none=True)
+        _state.command = cmd
         threading.Thread(target=_reader_loop, args=(proc,), daemon=True).start()
     return JSONResponse({"started": True, "command": cmd}, status_code=202)
 
@@ -185,6 +202,9 @@ def status() -> dict:
             _state.discovered_run
             and (RUNS_DIR / _state.discovered_run / "run_summary.json").exists()
         )
+        run_dir = (
+            RUNS_DIR / _state.discovered_run if _state.discovered_run else None
+        )
         return {
             "active": active,
             "exit_code": _state.exit_code if not active else None,
@@ -192,6 +212,12 @@ def status() -> dict:
             "summary_present": summary_present,
             "output": list(_state.output)[-40:],
             "source_url": _state.source_url,
+            # Launch facts and run-directory signals for the status panel
+            # (change add-frontend-launch-status-ux); null until available.
+            "parameters": _state.parameters,
+            "command": _state.command,
+            "triage": _read_triage(run_dir) if run_dir else None,
+            "progress": _read_progress(run_dir) if run_dir else None,
         }
 
 
@@ -204,6 +230,55 @@ def _read_triage(run_dir: Path) -> dict | None:
         return json.loads(path.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError):
         return None
+
+
+def _read_progress(run_dir: Path) -> dict | None:
+    """Step-progress record of a run ({steps: [...]}), or None when absent
+    (old runs lack progress.json; unparseable content reads as absent)."""
+    path = run_dir / "progress.json"
+    if not path.exists():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return None
+
+
+# --------------------------------------------------------------------------
+# Environment availability (optional extras)
+# --------------------------------------------------------------------------
+
+# Probed once per server lifetime via subprocesses (the frontend never
+# imports the backend package): {"tinyasr": bool, "diarization": bool}.
+_ENV_CACHE: dict[str, bool] = {}
+
+
+def _probe_import(code: str) -> bool:
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-c", code], capture_output=True, timeout=60
+        )
+        return proc.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _availability() -> dict[str, bool]:
+    if not _ENV_CACHE:
+        _ENV_CACHE["tinyasr"] = _probe_import("import tinyasr")
+        _ENV_CACHE["diarization"] = _probe_import("import torch, pyannote.audio")
+    return dict(_ENV_CACHE)
+
+
+@app.get("/api/env")
+def env() -> dict:
+    return _availability()
+
+
+def _audio_artifact(run_dir: Path) -> str | None:
+    """Name of the run's audio artifact (00_audio.*), or None for text runs."""
+    matches = sorted(run_dir.glob("00_audio.*"))
+    return matches[0].name if matches else None
 
 
 @app.get("/api/runs")
@@ -219,7 +294,8 @@ def list_runs() -> dict:
             {
                 "id": path.name,
                 "has_summary": (path / "run_summary.json").exists(),
-                "has_audio": (path / "00_audio.mp3").exists(),
+                "has_audio": _audio_artifact(path) is not None,
+                "audio_file": _audio_artifact(path),
                 "kind": triage["kind"] if triage else None,
                 "tags": triage["tags"] if triage else [],
             }
@@ -292,6 +368,7 @@ def get_turns(run_id: str) -> dict:
         "source": source,
         "kind": triage["kind"] if triage else None,
         "tags": triage["tags"] if triage else [],
+        "audio_file": _audio_artifact(run_dir),
         "turns": turns,
         # Run artifacts for the per-turn change popup (word-level diffs are
         # computed client-side); None when the artifact is absent.

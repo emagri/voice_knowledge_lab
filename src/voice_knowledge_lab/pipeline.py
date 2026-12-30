@@ -34,6 +34,7 @@ The streaming pipeline is untouched; it shares only ``llm_client`` and
 """
 
 import json
+import shutil
 import time
 from datetime import datetime
 from pathlib import Path
@@ -136,6 +137,52 @@ def _build_text_turns(
     return turns, attribution, meta
 
 
+class _ProgressWriter:
+    """Writes ``progress.json`` (atomic temp+rename) on step transitions.
+
+    Each step is ``{"name", "state", "seconds"}`` with state one of
+    ``pending``/``running``/``done``/``failed``/``skipped``; ``seconds`` is
+    set once a step finishes (change add-frontend-launch-status-ux).
+    """
+
+    def __init__(self, run_dir: Path):
+        self._path = run_dir / "progress.json"
+        self._steps: list[dict[str, str | float | None]] = []
+
+    def seed(self, names: list[str]) -> None:
+        self._steps = [
+            {"name": name, "state": "pending", "seconds": None} for name in names
+        ]
+        self._write()
+
+    def _set(self, name: str, state: str, seconds: float | None = None) -> None:
+        for step in self._steps:
+            if step["name"] == name:
+                step["state"] = state
+                if seconds is not None:
+                    step["seconds"] = round(seconds, 2)
+        self._write()
+
+    def start(self, name: str) -> None:
+        self._set(name, "running")
+
+    def done(self, name: str, seconds: float) -> None:
+        self._set(name, "done", seconds)
+
+    def failed(self, name: str) -> None:
+        self._set(name, "failed")
+
+    def skip(self, name: str) -> None:
+        self._set(name, "skipped")
+
+    def _write(self) -> None:
+        tmp = self._path.with_name(self._path.name + ".tmp")
+        tmp.write_text(
+            json.dumps({"steps": self._steps}, indent=2) + "\n", encoding="utf-8"
+        )
+        tmp.replace(self._path)
+
+
 def _new_run_dir(runs_root: Path) -> Path:
     """Create a fresh timestamped run directory (suffix on same-second collision).
 
@@ -160,6 +207,7 @@ def run_first_three_steps(
     roster_path: str | Path | None = None,
     target_language: str | None = None,
     stt_engine: str | None = None,
+    diarization: str | None = None,
 ) -> tuple[PipelineRunOutput, Path]:
     cfg = load_config(config_path)
     if stt_engine is not None:
@@ -169,12 +217,17 @@ def run_first_three_steps(
 
     runs_root = Path(cfg.get("output", {}).get("runs_dir", "data/runs"))
     run_dir = _new_run_dir(runs_root)
+    progress = _ProgressWriter(run_dir)
+    progress.seed(["triage"])
 
     # --- Triage: classify the input as text or media before any heavy step
     # (generalized-text-input). Tags are printed at run start and persisted.
+    progress.start("triage")
+    triage_start = time.perf_counter()
     try:
         triage_result = triage(audio_path, run_dir)
     except Exception as exc:  # noqa: BLE001 - re-raised with run context
+        progress.failed("triage")
         raise PipelineStepError("triage", run_dir=run_dir, cause=exc) from exc
     (run_dir / "triage.json").write_text(
         json.dumps({"kind": triage_result.kind, "tags": triage_result.tags}, indent=2)
@@ -183,11 +236,19 @@ def run_first_three_steps(
     )
     print("[triage] " + " ".join(triage_result.tags))
 
-    # --- Step 0 (URL inputs only): resolve the media URL to 00_audio.mp3,
-    # the first artifact of the run and the input for every later step.
-    # Local-file runs skip this entirely (video-url-ingestion spec).
+    # --- Step 0: produce the run's source audio. URL inputs resolve to
+    # 00_audio.mp3 (video-url-ingestion); local media inputs are copied
+    # verbatim to 00_audio<suffix> (change add-frontend-launch-status-ux),
+    # so every media run has a playable artifact in the run directory.
     input_kind = "url" if is_url(audio_path) else "file"
     source_url = str(audio_path) if input_kind == "url" else None
+    if triage_result.kind == "text":
+        progress.seed(["triage", "text_ingest", "clean", "summarize"])
+    elif input_kind == "url":
+        progress.seed(["triage", "resolve", "stt", "diarization", "clean", "summarize"])
+    else:
+        progress.seed(["triage", "copy", "stt", "diarization", "clean", "summarize"])
+    progress.done("triage", time.perf_counter() - triage_start)
 
     steps_meta: dict[str, dict[str, str | float | int | None]] = {}
     timings: dict[str, float] = {}
@@ -197,6 +258,7 @@ def run_first_three_steps(
     if triage_result.kind == "text":
         # --- Text run: turns come from the parsed text (no resolution,
         # STT, or diarization); cleaning and summarization are shared below.
+        progress.start("text_ingest")
         try:
             raw_turns, attribution, text_meta = _build_text_turns(
                 cfg, triage_result, run_dir
@@ -204,16 +266,35 @@ def run_first_three_steps(
         except PipelineStepError:
             raise
         except Exception as exc:  # noqa: BLE001 - re-raised with run context
+            progress.failed("text_ingest")
             raise PipelineStepError("text_ingest", run_dir=run_dir, cause=exc) from exc
+        progress.done("text_ingest", text_meta.get("elapsed_seconds", 0.0))
         steps_meta["text_ingest"] = text_meta
     else:
         if input_kind == "url":
             resolved_audio = run_dir / "00_audio.mp3"
+            progress.start("resolve")
+            resolve_start = time.perf_counter()
             try:
                 resolve_media_to_mp3(source_url, resolved_audio)
             except Exception as exc:  # noqa: BLE001 - re-raised with run context
+                progress.failed("resolve")
                 raise PipelineStepError("media_resolver", run_dir=run_dir, cause=exc) from exc
+            progress.done("resolve", time.perf_counter() - resolve_start)
             audio_path = resolved_audio
+        else:
+            # Local media input: verbatim copy, original extension preserved
+            # (no transcode - the player exists for human review).
+            copied_audio = run_dir / f"00_audio{Path(audio_path).suffix}"
+            progress.start("copy")
+            copy_start = time.perf_counter()
+            try:
+                shutil.copy2(audio_path, copied_audio)
+            except Exception as exc:  # noqa: BLE001 - re-raised with run context
+                progress.failed("copy")
+                raise PipelineStepError("media_copy", run_dir=run_dir, cause=exc) from exc
+            progress.done("copy", time.perf_counter() - copy_start)
+            audio_path = copied_audio
 
         diar_cfg = cfg.get("diarization") or {}
         turns_cfg = cfg.get("turns") or {}
@@ -228,6 +309,7 @@ def run_first_three_steps(
 
         # --- Step 1: STT (timed segments, no LLM work yet) ---
         stt_cfg = cfg["stt"]
+        progress.start("stt")
         try:
             stt = build_stt_engine(stt_cfg)
             stt_engine_name = stt.name
@@ -235,6 +317,7 @@ def run_first_three_steps(
         except PipelineStepError:
             raise
         except Exception as exc:  # noqa: BLE001 - re-raised with run context
+            progress.failed("stt")
             raise PipelineStepError("stt", run_dir=run_dir, cause=exc) from exc
 
         # Language actually used for transcription: the engine-reported
@@ -263,6 +346,7 @@ def run_first_three_steps(
             (run_dir / "run_summary.json").write_text(
                 partial.model_dump_json(indent=2) + "\n", encoding="utf-8"
             )
+            progress.failed("stt")
             raise PipelineStepError(
                 "stt",
                 run_dir=run_dir,
@@ -272,14 +356,21 @@ def run_first_three_steps(
                     f"segments (language used: {stt_language!r})"
                 ),
             )
+        progress.done("stt", stt_res.elapsed_seconds)
 
         # --- Step 2: diarization (optional; failure degrades, never aborts) ---
         spans = None
         detection_status = "disabled"
         failure_reason: str | None = None
-        diarization_enabled = bool(diar_cfg.get("enabled", False))
+        # The --diarization on/off CLI flag overrides the config setting for
+        # this run (change add-frontend-launch-status-ux).
+        diarization_enabled = {
+            "on": True,
+            "off": False,
+        }.get(diarization, bool(diar_cfg.get("enabled", False)))
         diarization_seconds = 0.0
         if diarization_enabled:
+            progress.start("diarization")
             diarization_start = time.perf_counter()
             try:
                 spans = run_diarization(
@@ -289,10 +380,14 @@ def run_first_three_steps(
                 )
                 detection_status = "ok"
             except DiarizationUnavailableError as exc:
+                # Degraded diarization is still a completed step.
                 spans = None
                 detection_status = "unavailable"
                 failure_reason = exc.reason
             diarization_seconds = time.perf_counter() - diarization_start
+            progress.done("diarization", diarization_seconds)
+        else:
+            progress.skip("diarization")
 
         diarization_payload = {
             "enabled": diarization_enabled,
@@ -371,11 +466,13 @@ def run_first_three_steps(
             encoding="utf-8",
         )
 
+    progress.start("clean")
     try:
         clean_res = cleaner.clean_turns(raw_turns, on_chunk=_persist_cleaned)
     except PipelineStepError:
         raise
     except Exception as exc:  # noqa: BLE001 - re-raised with run context
+        progress.failed("clean")
         raise PipelineStepError(
             "cleaner",
             run_dir=run_dir,
@@ -383,6 +480,7 @@ def run_first_three_steps(
             cause=exc,
         ) from exc
     _persist_cleaned(clean_res.turns)
+    progress.done("clean", clean_res.elapsed_seconds)
 
     # --- Step 5: summarization (receives text, as before; the target
     # language steers the summary only, never transcription/cleaning) ---
@@ -395,17 +493,20 @@ def run_first_three_steps(
         target_language=target_language,
     )
     cleaned_text = " ".join(turn.text for turn in clean_res.turns)
+    progress.start("summarize")
     try:
         sum_res = summarizer.summarize(cleaned_text)
     except PipelineStepError:
         raise
     except Exception as exc:  # noqa: BLE001 - re-raised with run context
+        progress.failed("summarize")
         raise PipelineStepError(
             "summarizer",
             run_dir=run_dir,
             chunk_index=getattr(exc, "chunk_index", None),
             cause=exc,
         ) from exc
+    progress.done("summarize", sum_res.elapsed_seconds)
     (run_dir / "03_summary.md").write_text(sum_res.content + "\n", encoding="utf-8")
 
     timings["cleaner"] = round(clean_res.elapsed_seconds, 2)

@@ -111,6 +111,10 @@ class PipelineDiarizationTestBase(unittest.TestCase):
         self.cfg = cfg
         self.config_path = Path(self.tmp.name) / "pipeline.yaml"
         self._write_config()
+        # The pipeline copies local media inputs into the run directory
+        # (change add-frontend-launch-status-ux): the fake input must exist.
+        self.input_path = Path(self.tmp.name) / "fake.wav"
+        self.input_path.write_bytes(b"RIFFfake")
 
     def _write_config(self):
         self.config_path.write_text(yaml.safe_dump(self.cfg), encoding="utf-8")
@@ -124,7 +128,7 @@ class PipelineDiarizationTestBase(unittest.TestCase):
             create=True,
         ):
             return run_first_three_steps(
-                audio_path="fake.wav",
+                audio_path=str(self.input_path),
                 config_path=str(self.config_path),
                 roster_path=roster_path,
             )
@@ -315,7 +319,7 @@ class TestStraddlingSegmentSplit(PipelineDiarizationTestBase):
             "voice_knowledge_lab.pipeline.run_diarization", return_value=spans
         ):
             result, run_dir = run_first_three_steps(
-                audio_path="fake.wav", config_path=str(self.config_path)
+                audio_path=str(self.input_path), config_path=str(self.config_path)
             )
 
         self.assertEqual(len(result.raw_turns), 2)
@@ -364,9 +368,11 @@ class TestIncrementalTurnArtifacts(PipelineDiarizationTestBase):
         self.assertEqual(
             names,
             [
+                "00_audio.wav",
                 "01_raw_turns.jsonl",
                 "02_cleaned_turns.json",
                 "diarization.json",
+                "progress.json",
                 "triage.json",
             ],
         )

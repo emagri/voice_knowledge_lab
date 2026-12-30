@@ -84,6 +84,11 @@ class PipelineSmokeTest(unittest.TestCase):
         self.config_path = Path(self.tmp.name) / "pipeline.yaml"
         self.config_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
 
+        # The pipeline copies local media inputs into the run directory
+        # (change add-frontend-launch-status-ux), so the fake input must
+        # exist on disk.
+        self.input_path = Path(self.tmp.name) / "fake.wav"
+        self.input_path.write_bytes(b"RIFFfake")
         self.audio = np.zeros(10 * SR, dtype=np.float32)
         patches = [
             mock.patch.object(stt_module, "WhisperModel", return_value=FakeWhisperModel()),
@@ -98,20 +103,24 @@ class PipelineSmokeTest(unittest.TestCase):
 
     def test_batch_path_runs_end_to_end(self):
         result, run_dir = run_first_three_steps(
-            audio_path="fake.wav", config_path=str(self.config_path)
+            audio_path=str(self.input_path), config_path=str(self.config_path)
         )
 
         # The turn-grained artifact set (01_raw_transcript.txt and
         # 02_cleaned_text.txt are gone); triage.json is always written
-        # (generalized-text-input).
+        # (generalized-text-input). Local media inputs are copied in as
+        # 00_audio.wav and steps are tracked in progress.json (change
+        # add-frontend-launch-status-ux).
         names = sorted(p.name for p in run_dir.iterdir())
         self.assertEqual(
             names,
             [
+                "00_audio.wav",
                 "01_raw_turns.jsonl",
                 "02_cleaned_turns.json",
                 "03_summary.md",
                 "diarization.json",
+                "progress.json",
                 "run_summary.json",
                 "triage.json",
             ],
@@ -144,6 +153,73 @@ class PipelineSmokeTest(unittest.TestCase):
         # The transcription language is recorded (auto-detected here: "en").
         self.assertEqual(summary["stt_language"], "en")
 
+    def test_local_mp3_input_copied_verbatim(self):
+        """Change add-frontend-launch-status-ux: local media inputs are
+        copied into the run directory with the original extension."""
+        mp3 = Path(self.tmp.name) / "input.mp3"
+        payload = b"ID3\x03" + bytes(range(64))
+        mp3.write_bytes(payload)
+        _, run_dir = run_first_three_steps(
+            audio_path=str(mp3), config_path=str(self.config_path)
+        )
+        self.assertEqual((run_dir / "00_audio.mp3").read_bytes(), payload)
+
+    def test_progress_json_records_step_states(self):
+        """progress.json tracks every step: done with seconds, diarization
+        skipped when disabled (config default here)."""
+        _, run_dir = run_first_three_steps(
+            audio_path=str(self.input_path), config_path=str(self.config_path)
+        )
+        steps = {
+            step["name"]: step
+            for step in json.loads(
+                (run_dir / "progress.json").read_text()
+            )["steps"]
+        }
+        self.assertEqual(
+            list(steps),
+            ["triage", "copy", "stt", "diarization", "clean", "summarize"],
+        )
+        for name in ("triage", "copy", "stt", "clean", "summarize"):
+            self.assertEqual(steps[name]["state"], "done", name)
+            self.assertIsInstance(steps[name]["seconds"], float, name)
+        self.assertEqual(steps["diarization"]["state"], "skipped")
+
+    def test_diarization_override_on_enables_and_off_disables(self):
+        """The diarization argument overrides the config in both directions."""
+        from voice_knowledge_lab.schemas import SpeakerSpan
+
+        spans = [SpeakerSpan(start_seconds=0.0, end_seconds=1.0, label="A")]
+        # Config has diarization disabled; "on" must enable it.
+        with mock.patch("voice_knowledge_lab.pipeline.run_diarization", return_value=spans):
+            _, run_dir = run_first_three_steps(
+                audio_path=str(self.input_path),
+                config_path=str(self.config_path),
+                diarization="on",
+            )
+        record = json.loads((run_dir / "diarization.json").read_text())
+        self.assertTrue(record["enabled"])
+        steps = {s["name"]: s for s in json.loads((run_dir / "progress.json").read_text())["steps"]}
+        self.assertEqual(steps["diarization"]["state"], "done")
+
+        # Config enabled; "off" must disable it.
+        cfg = yaml.safe_load(yaml.safe_dump(MINIMAL_CONFIG))
+        cfg["output"] = {"runs_dir": str(self.runs_dir)}
+        cfg["diarization"] = {"enabled": True}
+        cfg_path = Path(self.tmp.name) / "pipeline_diar.yaml"
+        cfg_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+        with mock.patch("voice_knowledge_lab.pipeline.run_diarization") as diar:
+            _, run_dir = run_first_three_steps(
+                audio_path=str(self.input_path),
+                config_path=str(cfg_path),
+                diarization="off",
+            )
+        diar.assert_not_called()
+        record = json.loads((run_dir / "diarization.json").read_text())
+        self.assertFalse(record["enabled"])
+        steps = {s["name"]: s for s in json.loads((run_dir / "progress.json").read_text())["steps"]}
+        self.assertEqual(steps["diarization"]["state"], "skipped")
+
 
 class EmptySttFailureTest(unittest.TestCase):
     """Zero transcript segments fail the run at the STT step
@@ -157,6 +233,8 @@ class EmptySttFailureTest(unittest.TestCase):
         cfg["output"] = {"runs_dir": str(runs_dir)}
         self.config_path = Path(self.tmp.name) / "pipeline.yaml"
         self.config_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+        self.input_path = Path(self.tmp.name) / "fake.wav"
+        self.input_path.write_bytes(b"RIFFfake")
 
         class _EmptyEngine:
             name = "tinyasr"
@@ -185,7 +263,7 @@ class EmptySttFailureTest(unittest.TestCase):
     def test_zero_segments_fail_the_run_with_engine_and_language(self):
         with self.assertRaises(PipelineStepError) as ctx:
             run_first_three_steps(
-                audio_path="fake.wav", config_path=str(self.config_path)
+                audio_path=str(self.input_path), config_path=str(self.config_path)
             )
         err = ctx.exception
         self.assertEqual(err.step_name, "stt")
@@ -243,6 +321,8 @@ class TargetLanguagePipelineTest(unittest.TestCase):
         cfg["output"] = {"runs_dir": str(runs_dir)}
         self.config_path = Path(self.tmp.name) / "pipeline.yaml"
         self.config_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+        self.input_path = Path(self.tmp.name) / "fake.wav"
+        self.input_path.write_bytes(b"RIFFfake")
         patches = [
             mock.patch.object(stt_module, "WhisperModel", return_value=FakeWhisperModel()),
             mock.patch.object(
@@ -272,7 +352,7 @@ class TargetLanguagePipelineTest(unittest.TestCase):
         cls, recorded = self._recorder()
         with mock.patch.object(pipeline_module, "TextSummarizer", cls):
             run_first_three_steps(
-                audio_path="fake.wav",
+                audio_path=str(self.input_path),
                 config_path=str(self.config_path),
                 target_language="it",
             )
@@ -281,7 +361,9 @@ class TargetLanguagePipelineTest(unittest.TestCase):
     def test_target_language_absent_passes_none(self):
         cls, recorded = self._recorder()
         with mock.patch.object(pipeline_module, "TextSummarizer", cls):
-            run_first_three_steps(audio_path="fake.wav", config_path=str(self.config_path))
+            run_first_three_steps(
+                audio_path=str(self.input_path), config_path=str(self.config_path)
+            )
         self.assertIsNone(recorded["target_language"])
 
 

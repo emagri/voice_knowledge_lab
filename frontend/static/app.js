@@ -58,9 +58,9 @@ document.querySelectorAll(".tab").forEach((btn) => {
 // each mode shows exactly the controls it uses; hidden controls are never
 // sent to the server.
 const MODE_CONTROLS = {
-  batch: { input: true, language: true, roster: true, target_language: true, stt_engine: true, output: false },
-  stream: { input: false, language: true, roster: false, target_language: false, stt_engine: false, output: false },
-  download: { input: true, language: false, roster: false, target_language: false, stt_engine: false, output: true },
+  batch: { input: true, language: true, roster: true, target_language: true, stt_engine: true, diarization: true, output: false },
+  stream: { input: false, language: true, roster: false, target_language: false, stt_engine: false, diarization: false, output: false },
+  download: { input: true, language: false, roster: false, target_language: false, stt_engine: false, diarization: false, output: true },
 };
 
 function applyModeVisibility() {
@@ -71,7 +71,27 @@ function applyModeVisibility() {
   $("ctl-roster").hidden = !visible.roster;
   $("ctl-target-language").hidden = !visible.target_language;
   $("ctl-stt-engine").hidden = !visible.stt_engine;
+  $("ctl-diarization").hidden = !visible.diarization;
   $("ctl-output").hidden = !visible.output;
+}
+
+// Availability-driven launch defaults (change add-frontend-launch-status-ux):
+// TinyASR and diarization default to On/selected when their optional extra
+// is importable in the server environment; otherwise the control is locked
+// to the fallback (faster-whisper / Off).
+async function applyEnvDefaults() {
+  let env;
+  try {
+    env = await api("/api/env");
+  } catch {
+    return; // server unreachable: keep the static defaults
+  }
+  const engine = $("launch-stt-engine");
+  engine.value = env.tinyasr ? "tinyasr" : "faster-whisper";
+  engine.disabled = !env.tinyasr;
+  const diarization = $("launch-diarization");
+  diarization.value = env.diarization ? "on" : "off";
+  diarization.disabled = !env.diarization;
 }
 
 $("launch-mode").addEventListener("change", applyModeVisibility);
@@ -89,6 +109,7 @@ $("launch-form").addEventListener("submit", async (ev) => {
     roster: visible.roster ? $("launch-roster").value.trim() || null : null,
     target_language: visible.target_language ? $("launch-target-language").value : null,
     stt_engine: visible.stt_engine ? $("launch-stt-engine").value : null,
+    diarization: visible.diarization ? $("launch-diarization").value : null,
     output: visible.output ? $("launch-output").value.trim() || null : null,
   };
   try {
@@ -104,11 +125,72 @@ $("launch-form").addEventListener("submit", async (ev) => {
   }
 });
 
+let launchStartedAt = null;
+let lastElapsedMs = 0;
+
 function startStatusPolling() {
   if (statusTimer) clearInterval(statusTimer);
   $("status-section").hidden = false;
+  launchStartedAt = Date.now();
+  lastElapsedMs = 0;
   statusTimer = setInterval(pollStatus, 1000);
   pollStatus();
+}
+
+// Status panel rendering (change add-frontend-launch-status-ux): parameters,
+// CLI command, triage decision, per-step progress with durations, and the
+// stdout tail. Degrades gracefully when a field is absent (old runs).
+function renderFact(id, text) {
+  const el = $(id);
+  el.hidden = !text;
+  el.textContent = text || "";
+}
+
+function renderStatusFacts(body) {
+  const params = body.parameters || {};
+  const paramText = Object.entries(params)
+    .map(([key, value]) => `${key}: ${value}`)
+    .join("  |  ");
+  renderFact("status-params", paramText ? `Parameters: ${paramText}` : "");
+  renderFact(
+    "status-command",
+    body.command ? `Command: ${body.command.join(" ")}` : ""
+  );
+  const triage = body.triage;
+  renderFact(
+    "status-triage",
+    triage
+      ? `Triage: ${triage.kind} [${(triage.tags || []).join(", ")}]`
+      : ""
+  );
+}
+
+function renderProgress(body) {
+  const wrap = $("status-progress");
+  const steps = body.progress && body.progress.steps;
+  if (!steps || !steps.length) {
+    wrap.hidden = true;
+    wrap.textContent = "";
+    return;
+  }
+  wrap.hidden = false;
+  wrap.textContent = "";
+  for (const step of steps) {
+    const line = document.createElement("div");
+    let text = `${step.name}: ${step.state}`;
+    if (step.seconds != null) text += ` (${fmtTime(step.seconds)})`;
+    line.textContent = text;
+    wrap.appendChild(line);
+  }
+  const total = document.createElement("div");
+  total.className = "status-total";
+  if (body.active) {
+    lastElapsedMs = Date.now() - (launchStartedAt || Date.now());
+    total.textContent = `Total: ${fmtTime(lastElapsedMs / 1000)}`;
+  } else {
+    total.textContent = `Total: ${fmtTime(lastElapsedMs / 1000)}`;
+  }
+  wrap.appendChild(total);
 }
 
 async function pollStatus() {
@@ -121,6 +203,8 @@ async function pollStatus() {
   if (!body.active && body.run_dir && body.source_url) {
     sessionSourceUrls.set(body.run_dir, body.source_url);
   }
+  renderStatusFacts(body);
+  renderProgress(body);
   if (body.active) {
     $("status-output").textContent =
       (body.output || []).join("\n") + (body.run_dir ? `\n[run: ${body.run_dir}]` : "");
@@ -201,10 +285,12 @@ async function openInspector(runId) {
   $("turns-source-label").textContent = `(source: ${body.source})`;
   $("triage-tags").textContent = (body.tags || []).join(", ");
   // Text runs have no audio clock: no media panel, no timestamps, no seek.
-  const isText = body.kind === "text";
+  const isText = body.kind === "text" || !body.audio_file;
   $("media-panel").hidden = isText;
   if (!isText) {
-    $("media-player").src = `/media/${encodeURIComponent(runId)}/00_audio.mp3`;
+    // The run's audio artifact: 00_audio.mp3 for URL runs, the copied
+    // input for local media runs (change add-frontend-launch-status-ux).
+    $("media-player").src = `/media/${encodeURIComponent(runId)}/${encodeURIComponent(body.audio_file)}`;
   }
   renderTranscript();
   renderMergeOptions();
@@ -496,4 +582,5 @@ $("merge-button").addEventListener("click", async () => {
 // ---------------------------------------------------------------------------
 
 checkHealth();
+applyEnvDefaults();
 loadRuns();

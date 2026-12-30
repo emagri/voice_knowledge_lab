@@ -298,6 +298,7 @@ class TestSttEngineCliSurface(unittest.TestCase):
             roster=None,
             target_language=None,
             stt_engine=stt_engine,
+            diarization=None,
             output=None,
             audio=audio,
         )
@@ -348,6 +349,10 @@ class TestEngineRecordedInRunSummary(unittest.TestCase):
                         metadata={"detected_language": "it"},
                     )
 
+            # The pipeline copies local media inputs into the run directory
+            # (change add-frontend-launch-status-ux): the fake input must exist.
+            input_path = Path(tmp) / "fake.wav"
+            input_path.write_bytes(b"RIFFfake")
             with (
                 mock.patch(
                     "voice_knowledge_lab.pipeline.build_stt_engine",
@@ -358,7 +363,7 @@ class TestEngineRecordedInRunSummary(unittest.TestCase):
                 ),
             ):
                 _, run_dir = run_first_three_steps(
-                    audio_path="fake.wav", config_path=str(config_path)
+                    audio_path=str(input_path), config_path=str(config_path)
                 )
 
             summary = json.loads(
